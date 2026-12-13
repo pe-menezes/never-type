@@ -465,6 +465,19 @@ var started = false
 defer { if !started { self.engine?.reset(); self.engine = nil } }
 ```
 
+### Opening a Bluetooth headset mic loses the start of dictation
+
+Opening the default AirPods Pro input switched the headset from A2DP to HFP.
+On 2026-12-13, the first **1.4 s were exact digital zeros** in an 11.5 s
+`last.wav`. Speech began at 1.5 s. When a Bluetooth input is the default and
+the lid is known to be open, NeverType selects an available built-in mic for
+its own engine. A closed lid disconnects the built-in mic in hardware, so a
+closed or unreadable lid leaves the system default in use.
+
+The engine is created and released for each dictation to free the microphone
+between uses. Keeping the headset mic open would keep the system microphone
+indicator lit and hold playback in HFP at phone quality.
+
 ---
 
 ## macOS: things that vanish without an error

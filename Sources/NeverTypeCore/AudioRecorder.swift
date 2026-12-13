@@ -1,3 +1,4 @@
+import AudioToolbox
 import AVFoundation
 import os
 
@@ -355,9 +356,6 @@ public final class AudioRecorder {
             at: destination.deletingLastPathComponent(),
             withIntermediateDirectories: true)
 
-        // The input format is read now, not at initialization: switching
-        // microphones mid-day (Bluetooth headset) changes the inputNode's format,
-        // and a cached converter would start converting from the wrong format.
         let engine = AVAudioEngine()
         self.engine = engine
         // If anything below throws, `isRecording` stays false and `stop()` exits
@@ -367,8 +365,24 @@ public final class AudioRecorder {
         var started = false
         defer { if !started { self.engine?.reset(); self.engine = nil } }
 
+        // Opening the AirPods Pro mic switched the headset from A2DP to HFP on
+        // each dictation. The measured WAV began with 1.4 s of exact zeros, and
+        // speech started at 1.5 s. Route this engine alone so playback stays
+        // in A2DP, then read the format the converter will actually receive.
+        let defaultInput = InputRouting.defaultInput()
+        let inputs = InputRouting.inputDevices()
+        let lidClosed = InputRouting.lidClosed()
         let input = engine.inputNode
-        let hardwareFormat = input.outputFormat(forBus: 0)
+        let hardwareFormat = InputRouting.prepare(defaultInput: defaultInput, inputs: inputs, lidClosed: lidClosed) { id in
+            guard let unit = input.audioUnit else { return nil }
+            var deviceID = id
+            return AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global,
+                                        0, &deviceID, UInt32(MemoryLayout.size(ofValue: deviceID)))
+        } readFormat: {
+            input.outputFormat(forBus: 0)
+        } log: { line in
+            FileHandle.standardError.write(Data("\(line)\n".utf8))
+        }
         try io.sync { try self.sink.begin(inputFormat: hardwareFormat) }
 
         input.installTap(onBus: 0, bufferSize: 4096, format: hardwareFormat) { [weak self] buffer, _ in
