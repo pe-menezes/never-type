@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreAudio
+import Foundation
 import Testing
 @testable import NeverTypeCore
 
@@ -7,6 +8,11 @@ import Testing
 struct InputRoutingTests {
     private let builtIn = InputRouting.Device(id: 1, name: "MacBook Microphone", transport: .builtIn)
     private let headset = InputRouting.Device(id: 2, name: "AirPods Pro", transport: .bluetooth)
+
+    @MainActor
+    private final class DiagnosticMessages {
+        var lines: [String] = []
+    }
 
     // Opening the default AirPods mic cost the first 1.4 s of the dictation in exact zeros.
     @Test("an open lid lets either kind of Bluetooth default use the built-in mic",
@@ -76,9 +82,42 @@ struct InputRoutingTests {
         #expect(format === defaultFormat, "recording should proceed with the default format after a failed switch")
         #expect(formatReads == 1, "expected one format read, got \(formatReads)")
         let failure = status.map { "OSStatus \($0)" } ?? "no input audio unit"
-        let expected = "nevertype: input: AirPods Pro (Bluetooth), 8000 Hz, 1 ch, "
+        let expected = "input: AirPods Pro (Bluetooth), 8000 Hz, 1 ch, "
             + "could not switch to built-in (\(failure)); using default"
         #expect(lines == [expected], "expected one fallback diagnostic, got \(lines)")
+    }
+
+    // Finder launches rely on the app's logger to record a rejected switch.
+    @Test("the hook receives the bare line and stderr adds one prefix when the hook is absent")
+    @MainActor
+    func routesDiagnosticToHookOrStderr() async throws {
+        let defaultFormat = try #require(AVAudioFormat(standardFormatWithSampleRate: 8_000, channels: 1))
+        let destination = URL(fileURLWithPath: "/unused.wav")
+        let withHook = AudioRecorder(destination: destination)
+        let withoutHook = AudioRecorder(destination: destination)
+        let stderr = Pipe()
+        let messages = DiagnosticMessages()
+        withHook.onDiagnostic = { messages.lines.append($0) }
+
+        _ = InputRouting.prepare(defaultInput: headset, inputs: [headset, builtIn], lidClosed: false) { _ in
+            -50
+        } readFormat: {
+            defaultFormat
+        } log: { line in
+            withHook.reportDiagnostic(line, stderr: stderr.fileHandleForWriting)
+            withoutHook.reportDiagnostic(line, stderr: stderr.fileHandleForWriting)
+        }
+
+        for _ in 0..<10_000 {
+            if !messages.lines.isEmpty { break }
+            await Task.yield()
+        }
+        try stderr.fileHandleForWriting.close()
+        let stderrOutput = String(decoding: stderr.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let expected = "input: AirPods Pro (Bluetooth), 8000 Hz, 1 ch, "
+            + "could not switch to built-in (OSStatus -50); using default"
+        #expect(messages.lines == [expected], "expected the bare diagnostic on the hook, got \(messages.lines)")
+        #expect(stderrOutput == "nevertype: \(expected)\n", "expected one prefixed line on stderr, got \(stderrOutput)")
     }
 
     @Test("a successful switch reads the new format and logs why it switched")
@@ -98,7 +137,7 @@ struct InputRoutingTests {
         }
 
         #expect(format === builtInFormat, "recording should receive the new format")
-        let expected = "nevertype: input: MacBook Microphone (Built-in), 48000 Hz, 2 ch, "
+        let expected = "input: MacBook Microphone (Built-in), 48000 Hz, 2 ch, "
             + "default AirPods Pro is Bluetooth; using built-in"
         #expect(lines == [expected], "expected one diagnostic with the selected route, got \(lines)")
     }
@@ -120,7 +159,7 @@ struct InputRoutingTests {
 
         #expect(attempted.isEmpty, "expected the default to stay selected, got attempts for \(attempted)")
         #expect(format === defaultFormat, "recording should receive the default format")
-        #expect(lines == ["nevertype: input: MacBook Microphone (Built-in), 44100 Hz, 1 ch"],
+        #expect(lines == ["input: MacBook Microphone (Built-in), 44100 Hz, 1 ch"],
                 "expected one diagnostic for the default input, got \(lines)")
     }
 }

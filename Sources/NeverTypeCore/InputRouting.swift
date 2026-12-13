@@ -110,7 +110,7 @@ public enum InputRouting {
         let name = active?.logName ?? "Unknown input"
         let transport = (active?.transport ?? .unknown).logLabel
         let rate = String(format: "%g", format.sampleRate)
-        log("nevertype: input: \(name) (\(transport)), \(rate) Hz, \(format.channelCount) ch\(detail)")
+        log("input: \(name) (\(transport)), \(rate) Hz, \(format.channelCount) ch\(detail)")
         return format
     }
 

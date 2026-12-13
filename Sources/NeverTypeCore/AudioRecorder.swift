@@ -344,6 +344,10 @@ public final class AudioRecorder {
     /// set once, before the first recording.
     public var onLevel: (@MainActor @Sendable (Float) -> Void)?
 
+    /// Lets the app persist the input-routing diagnostic for Finder launches.
+    /// Set once before the first recording. Receives the message without a log prefix.
+    public var onDiagnostic: (@MainActor @Sendable (String) -> Void)?
+
     public init(destination: URL) {
         self.destination = destination
         self.sink = RecordingSink(destination: destination)
@@ -369,6 +373,9 @@ public final class AudioRecorder {
         // each dictation. The measured WAV began with 1.4 s of exact zeros, and
         // speech started at 1.5 s. Route this engine alone so playback stays
         // in A2DP, then read the format the converter will actually receive.
+        // Switching microphones between dictations can change the input node's
+        // format. Reading it at each start keeps the converter from using a
+        // format cached for the previous microphone.
         let defaultInput = InputRouting.defaultInput()
         let inputs = InputRouting.inputDevices()
         let lidClosed = InputRouting.lidClosed()
@@ -381,7 +388,7 @@ public final class AudioRecorder {
         } readFormat: {
             input.outputFormat(forBus: 0)
         } log: { line in
-            FileHandle.standardError.write(Data("\(line)\n".utf8))
+            reportDiagnostic(line)
         }
         try io.sync { try self.sink.begin(inputFormat: hardwareFormat) }
 
@@ -432,6 +439,14 @@ public final class AudioRecorder {
         // `Task { @MainActor in }` instead of assuming isolation: the hop is
         // checked by the compiler, not asserted by me.
         if let onError { Task { @MainActor in onError(message) } }
+    }
+
+    func reportDiagnostic(_ message: String, stderr: FileHandle = .standardError) {
+        if let onDiagnostic {
+            Task { @MainActor in onDiagnostic(message) }
+        } else {
+            stderr.write(Data("nevertype: \(message)\n".utf8))
+        }
     }
 
     /// Stops and returns the file. Returns nil if the recording was cancelled.

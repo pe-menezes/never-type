@@ -368,6 +368,7 @@ struct MenuLayoutTests {
             "self?.render(.blocked)",
             "self?.log(message)",
             "}",
+            "recorder.onDiagnostic = { [weak self] message in self?.log(message) }",
             "monitor.start()",
             "overlay.showIdle()",
             "refreshHoverHint()",
