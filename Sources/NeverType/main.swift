@@ -277,6 +277,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.render(.blocked)
             self?.log(message)
         }
+        recorder.onDiagnostic = { [weak self] message in self?.log(message) }
         monitor.start()
         // On screen unless the person turned it off: an accessory app that
         // dies changes nothing visually, so the idle pill is the only sign that
