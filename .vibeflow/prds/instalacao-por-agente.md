@@ -83,7 +83,7 @@ O que já existe e o documento aproveita:
   assinatura, confere o modelo com piso de 400 MB, e já imprime as instruções de
   permissão. Boa parte do INSTALL.md é apontar para ele em vez de repetir.
 - `scripts/setup-bench.sh` — baixa o checkpoint do CDN da OpenAI e converte,
-  ~10 min. Existe porque a HuggingFace é bloqueada na rede corporativa do autor.
+  ~10 min. Existe porque algumas redes corporativas bloqueiam a HuggingFace.
 - `scripts/fetch-model.sh` — instala o modelo no lugar certo.
 - `docs/pitfalls.md` — os erros já cometidos, que o agente deve ler antes de
   improvisar.

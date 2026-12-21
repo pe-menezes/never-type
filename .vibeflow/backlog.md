@@ -349,8 +349,8 @@ commit `1479a4b`
 **Continuação, 2026-09-01 a 2026-09-04, branch `trigger-capture`.** Quem testou
 pediu a própria tecla, o gesto de apertar para escolher e um botão do mouse.
 PRD em `.vibeflow/prds/gatilho-por-captura.md`, quatro specs
-(`gatilho-por-captura-part-1` a `-4`) e quatro auditorias PASS em
-`.vibeflow/audits/`. O que entrou: `Trigger` com os nove modificadores, Fn e
+(`gatilho-por-captura-part-1` a `-4`) e quatro auditorias PASS, fora do git.
+O que entrou: `Trigger` com os nove modificadores, Fn e
 botão extra do mouse, identificador em disco compatível (parte 1); a regra
 `TriggerCapture` e o painel que aceita a próxima tecla, com recusa e ressalva
 na tela e o gatilho suspenso enquanto ele está aberto (parte 2); a segunda
@@ -560,7 +560,7 @@ negritos: 2 e 2; `grep -c ';'`: 0 e 0) · `docs/reference.md` novo ·
 `docs/model-choice.md`, `docs/INSTALL.md` e `docs/INSTALL.pt-BR.md` alterados ·
 relatórios do cold-read em `.cache/coldread-r1.md` e `.cache/coldread-r2.md`
 
-Encerrado por decisão do Pedro em 29/08 depois da rodada 2, com o placar
+Encerrado por decisão do autor em 29/08 depois da rodada 2, com o placar
 publicado como saiu: a medição do catálogo diz que da terceira rodada em diante o
 ganho é troca de tell por tell. Os dois defeitos de SUBSTÂNCIA que a mesma leitura
 achou (manchete de latência contradita pelo próprio dado; alegação de rede mais

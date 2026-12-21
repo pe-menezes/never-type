@@ -26,3 +26,8 @@ vendor/
 # Memória operacional do agente que pilota o repo (ponteiros de thread, custo,
 # baseline). Nota de trabalho, não parte do produto.
 .claude/
+
+# Relatórios de auditoria e de progresso dos agentes. Ficam na máquina de quem
+# conduz o repositório; o resto da .vibeflow/ é versionado e público.
+.vibeflow/audits/
+.vibeflow/progresso/

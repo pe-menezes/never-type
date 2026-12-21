@@ -87,7 +87,9 @@ lines, test names, scripts, docs, and commit messages from here on (the commits
 already in the log stay as they are). Two exceptions:
 
 - `.vibeflow/` stays in Portuguese. It is the working notes of whoever drives
-  the repo. These notes are versioned and published with the source.
+  the repo. These notes are versioned and published with the source, except
+  `audits/` and `progresso/`, the agents' work reports: git ignores them, so a
+  test comment that cites one points to a file outside this repository.
 - `README.md` and `docs/INSTALL.md` have Portuguese mirrors, `README.pt-BR.md`
   and `docs/INSTALL.pt-BR.md`, and a change to one side is a change to both.
   `INSTALL.pt-BR.md` exists because the four literal speech blocks in it are
