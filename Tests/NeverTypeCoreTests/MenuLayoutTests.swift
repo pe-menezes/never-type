@@ -205,9 +205,12 @@ struct MenuLayoutTests {
         let opener = try Self.body(of: "@objc private func openMicrophoneSettings() {", in: source)
         #expect(opener.contains("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"))
 
-        // Denied or restricted: the alert that opens the Microphone page.
-        let refused = try Self.body(of: "case .showMicrophoneWarning:", in: source)
-        #expect(refused.contains("self?.showMicrophoneRequiredAlert()"),
+        // Denied or restricted: the alert that opens the Microphone page. The
+        // trigger reaching it after returning false is `DictationCycleTests`
+        // (`pressWithRefusedMicrophone`); here, that the cycle's request is
+        // this alert and nothing else.
+        let refused = try Self.body(of: "func presentMicrophoneAlert() {", in: source)
+        #expect(Self.codeLines(refused) == ["showMicrophoneRequiredAlert()"],
                 "the trigger with a refused microphone must reach its alert:\n\(refused)")
         try Self.expectAlert("private func showMicrophoneRequiredAlert() {", in: source,
                              title: "\"NeverType needs Microphone access\"",
@@ -238,16 +241,19 @@ struct MenuLayoutTests {
         #expect(launch.contains("requestMicrophone: { await self.microphoneRequest.ask { await self.askForMicrophone() } }"),
                 "the launch request must go through the request in flight:\n\(launch)")
 
-        let handle = try Self.body(of: "private func handle(_ event: HotkeyMonitor.Event) -> Bool {", in: source)
-        #expect(handle.contains("microphoneRequestPending: microphoneRequest.isPending"),
-                "the trigger must tell the rule whether a request is in flight")
+        // The decision and the order are the cycle's (`DictationCycleTests`,
+        // `pressWithRequestInFlight` and `pressWithUnansweredMicrophone`);
+        // here, that what it reads and asks for is the app's own.
+        let pending = try Self.body(of: "var microphoneRequestPending: Bool {", in: source)
+        #expect(Self.codeLines(pending) == ["microphoneRequest.isPending"],
+                "the trigger must tell the rule whether a request is in flight:\n\(pending)")
 
-        let waiting = try Self.body(of: "case .showMicrophoneWaitingAlert:", in: source)
-        #expect(waiting.contains("self?.showMicrophoneWaitingAlert()"),
+        let waiting = try Self.body(of: "func presentMicrophoneWaitingAlert() {", in: source)
+        #expect(Self.codeLines(waiting) == ["showMicrophoneWaitingAlert()"],
                 "with a request in flight the trigger must show the alert:\n\(waiting)")
 
-        let asking = try Self.body(of: "case .requestMicrophoneAccess:", in: source)
-        #expect(asking.contains("self?.askAgainForMicrophone()"),
+        let asking = try Self.body(of: "func askMicrophoneAgain() {", in: source)
+        #expect(Self.codeLines(asking) == ["askAgainForMicrophone()"],
                 "the unanswered trigger must ask again:\n\(asking)")
         let menuAction = try Self.body(of: "@objc private func askForMicrophoneFromMenu() {", in: source)
         #expect(menuAction.contains("askAgainForMicrophone()"))
@@ -319,7 +325,7 @@ struct MenuLayoutTests {
         let resting = try Self.body(of: "private func renderResting(_ permissions: PermissionReading = .current) {", in: source)
         #expect(Self.codeLines(resting) == [
             "if let visual = StatusIcon.redraw(permissions: permissions, recording: recorder.isRecording,",
-            "transcribing: transcriptionSession.isTranscribing, model: modelState) {",
+            "transcribing: cycle.isTranscribing, model: modelState) {",
             "render(visual)",
             "}",
         ], "the resting icon is what the Core rule says, drawn as it says:\n\(resting)")
@@ -361,13 +367,9 @@ struct MenuLayoutTests {
             "}",
             "setHandsFreeTrigger(HotkeyMonitor.Trigger.named(UserDefaults.standard.string(forKey: Self.handsFreeTriggerKey)))",
             "monitor.handsFreeEnabled = Self.handsFreeIsOn",
-            "monitor.onEvent = { [weak self] event in self?.handle(event) ?? false }",
+            "monitor.onEvent = { [weak self] event in self?.cycle.handle(event) ?? false }",
             "recorder.onLevel = { [weak self] level in self?.overlay.push(level: level) }",
-            "recorder.onError = { [weak self] message in",
-            "self?.overlay.hide()",
-            "self?.render(.blocked)",
-            "self?.log(message)",
-            "}",
+            "recorder.onError = { [weak self] message in self?.cycle.recorderFailed(message) }",
             "recorder.onDiagnostic = { [weak self] message in self?.log(message) }",
             "monitor.start()",
             "overlay.showIdle()",
@@ -400,6 +402,64 @@ struct MenuLayoutTests {
             "+ \" · pause media: \\(Self.pausesMedia ? \"on\" : \"off\")\")",
             "log(\"insertion: clipboard given back after \\(TextInjector.restoreDelay) s · focus checked before pasting: \\(PasteTarget.isCheckEnabled ? \"yes\" : \"no\")\")",
         ], "launch, line by line:\n\(launch)")
+
+        // The key and the recorder's error reach the one cycle, and the cycle
+        // answers to this delegate. What it does with them is
+        // `DictationCycleTests`; the recorder error is `recorderErrorMidRecording`.
+        let code = source.components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.hasPrefix("//") }
+        #expect(code.filter { $0.contains("DictationCycle(") } == [
+            "private lazy var cycle = DictationCycle(surroundings: self)",
+        ], "one cycle, answering to the delegate")
+
+        // Every member the delegate gives the cycle, and no other: a member
+        // added here is one no oracle below holds. Each body is held, line
+        // by line, by the oracle of the path that uses it.
+        let surroundings = try Self.body(of: "extension AppDelegate: DictationSurroundings {", in: source)
+        let members = Self.codeLines(surroundings).filter { $0.hasPrefix("var ") || $0.hasPrefix("func ") }
+        #expect(members == [
+            "var microphoneAccess: MicrophoneAccess {",
+            "var accessibilityGranted: Bool {",
+            "var microphoneRequestPending: Bool {",
+            "var isRecording: Bool {",
+            "var mediaPauseEnabled: Bool {",
+            "var recordedSamples: [Float] {",
+            "var vocabularyPrompt: String? {",
+            "var triggerLabel: String {",
+            "func logPermissions(microphone: MicrophoneAccess, accessibility: Bool) {",
+            "func watchPermissions() {",
+            "func drawIcon(_ visual: StatusVisual) {",
+            "func settleIconAtRest() {",
+            "func writeLog(_ line: String) {",
+            "func presentAccessibilityAlert() {",
+            "func askMicrophoneAgain() {",
+            "func presentMicrophoneWaitingAlert() {",
+            "func presentMicrophoneAlert() {",
+            "func startRecording() throws {",
+            "func stopRecording() -> URL? {",
+            "func cancelRecording() {",
+            "func pauseMedia() -> MediaPause.Start {",
+            "func resumeMedia() async -> MediaPause.End {",
+            "func playStartTone() {",
+            "func playStopTone() {",
+            "func playLatchTone() {",
+            "func playDiscardTone() {",
+            "func showPill() {",
+            "func hidePill() {",
+            "func pillTranscribing() {",
+            "func pillLatched() {",
+            "func pillProgress(percent: Int) {",
+            "func transcribe(_ samples: [Float], prompt: String?,",
+            "func applyReplacements(to text: String) -> String {",
+            "func addToHistory(_ text: String) {",
+            "func insert(_ text: String) -> TextInjector.Outcome {",
+            "func waitBeforeSettling() async {",
+        ], "the members the cycle is given:\n\(members)")
+        // Every line of the extension is a member, a body held below, or a
+        // closing brace: nothing between two members.
+        #expect(Self.codeLines(surroundings).count == 36 * 3 + 2,
+                "36 members of one line each, the transcription's on three:\n\(surroundings)")
     }
 
     /// The model state is recorded in one place, the end of the load held
@@ -422,64 +482,36 @@ struct MenuLayoutTests {
     /// and reaches its alert or the new request, returning the refusal.
     /// Audit M11 of part 1b moved the watch into `.startRecording`; S14 to S17
     /// and D1a to D1f of part 1 cut the way to each alert.
+    ///
+    /// The order and the six answers moved to `DictationCycle`, and
+    /// `DictationCycleTests` holds them by behavior: one read of each
+    /// permission, the line and the watch before the decision on every answer,
+    /// and each alert or request only after the `false` (`pressStartsRecording`
+    /// to `pressDuringTranscription`, `recorderDoesNotOpen`). What stays here
+    /// is that each thing the cycle reads or asks for is the app's own, held
+    /// line by line, so a constant in place of a system read, or a call to the
+    /// other permission's alert, changes a line.
     @Test("the trigger reads, watches, decides, and each refusal reaches its way out")
     func triggerWiring() throws {
         let source = try Self.mainSource()
-        let handle = try Self.body(of: "private func handle(_ event: HotkeyMonitor.Event) -> Bool {", in: source)
-        let lines = Self.codeLines(handle)
-        let start = try #require(lines.firstIndex(of: "try recorder.start()"), "no recording on the trigger:\n\(handle)")
-        #expect(Array(lines[...start]) == [
-            "switch event {",
-            "case .pressed:",
-            "let microphone = MicrophoneAccess.current",
-            "let accessibility = HotkeyMonitor.hasAccessibilityPermission",
-            "logPermissionsIfChanged(microphone: microphone, accessibility: accessibility)",
-            "permissionWatch.start()",
-            "switch DictationAttempt.decide(",
-            "microphone: microphone,",
-            "accessibilityAuthorized: accessibility,",
-            "isTranscribing: transcriptionSession.isTranscribing,",
-            "microphoneRequestPending: microphoneRequest.isPending",
-            ") {",
-            "case .waitForTranscription:",
-            "log(\"transcription in progress: wait for the result before recording again\")",
-            "return false",
-            "case .showAccessibilityWarning:",
-            "render(.blocked)",
-            "log(\"Accessibility not granted: recording blocked before capturing audio\")",
-            "Task { @MainActor [weak self] in",
-            "self?.showAccessibilityRequiredAlert()",
-            "}",
-            "return false",
-            "case .requestMicrophoneAccess:",
-            "render(.blocked)",
-            "log(\"microphone not answered yet: recording did not start, asking again\")",
-            "Task { @MainActor [weak self] in",
-            "self?.askAgainForMicrophone()",
-            "}",
-            "return false",
-            "case .showMicrophoneWaitingAlert:",
-            "render(.blocked)",
-            "log(\"microphone request still open: recording did not start\")",
-            "Task { @MainActor [weak self] in",
-            "self?.showMicrophoneWaitingAlert()",
-            "}",
-            "return false",
-            "case .showMicrophoneWarning:",
-            "render(.blocked)",
-            "log(\"microphone \\(microphone.rawValue): recording blocked before capturing audio\")",
-            "Task { @MainActor [weak self] in",
-            "self?.showMicrophoneRequiredAlert()",
-            "}",
-            "return false",
-            "case .startRecording:",
-            "break",
-            "}",
-            "do {",
-            "try recorder.start()",
-        ], "the trigger, from the reads to the recording:\n\(handle)")
-        #expect(lines.filter { $0.contains("permissionWatch.start()") }.count == 1,
-                "the trigger starts the watch once, before the decision:\n\(handle)")
+        let bindings: [(String, [String])] = [
+            ("var microphoneAccess: MicrophoneAccess {", ["MicrophoneAccess.current"]),
+            ("var accessibilityGranted: Bool {", ["HotkeyMonitor.hasAccessibilityPermission"]),
+            ("func logPermissions(microphone: MicrophoneAccess, accessibility: Bool) {",
+             ["logPermissionsIfChanged(microphone: microphone, accessibility: accessibility)"]),
+            ("func watchPermissions() {", ["permissionWatch.start()"]),
+            ("func drawIcon(_ visual: StatusVisual) {", ["render(visual)"]),
+            ("func writeLog(_ line: String) {", ["log(line)"]),
+            ("func presentAccessibilityAlert() {", ["showAccessibilityRequiredAlert()"]),
+            ("func startRecording() throws {", ["try recorder.start()"]),
+            ("var mediaPauseEnabled: Bool {", ["Self.pausesMedia"]),
+            ("func playStartTone() {", ["Feedback.started()"]),
+            ("func showPill() {", ["overlay.show()"]),
+        ]
+        for (marker, lines) in bindings {
+            let body = try Self.body(of: marker, in: source)
+            #expect(Self.codeLines(body) == lines, "\(marker)\n\(body)")
+        }
     }
 
     /// Every end of a dictation goes back to the icon by the Core rule. The
@@ -500,91 +532,109 @@ struct MenuLayoutTests {
         #expect(Self.codeLines(launch).contains("render(.idle)"), "launch draws the first icon:\n\(launch)")
     }
 
+    /// The release's order (tone, stop, media, icon by the rule, the pill
+    /// working, then the transcription with the samples and the prompt) is
+    /// `DictationCycle`'s, held by `releaseInOrder`, `releaseWithoutAudio` and
+    /// `releaseWithoutRecording` in `DictationCycleTests`. Here, that each
+    /// thing it reads or asks for is the app's own, line by line.
     @Test("releasing the trigger redraws by the rule before the pill says it is working")
     func releaseWiring() throws {
         let source = try Self.mainSource()
-        let handle = try Self.body(of: "private func handle(_ event: HotkeyMonitor.Event) -> Bool {", in: source)
-        let lines = Self.codeLines(handle)
-        let start = try #require(lines.firstIndex(of: "case .released:"), "no release:\n\(handle)")
-        let end = try #require(lines.firstIndex(of: "overlay.transcribing()"), "no pill:\n\(handle)")
-        #expect(Array(lines[start...end]) == [
-            "case .released:",
-            "guard recorder.isRecording else { return false }",
-            "Feedback.stopped()",
-            "let url = recorder.stop()",
-            "resumeMedia()",
-            "settleIcon()",
-            "guard url != nil else {",
-            "overlay.hide()",
-            "return false",
-            "}",
-            "overlay.transcribing()",
-        ], "the release:\n\(handle)")
+        let bindings: [(String, [String])] = [
+            ("var isRecording: Bool {", ["recorder.isRecording"]),
+            ("func playStopTone() {", ["Feedback.stopped()"]),
+            ("func stopRecording() -> URL? {", ["recorder.stop()"]),
+            ("func resumeMedia() async -> MediaPause.End {", ["await media.recordingEnded()"]),
+            ("func settleIconAtRest() {", ["settleIcon()"]),
+            ("func hidePill() {", ["overlay.hide()"]),
+            ("func pillTranscribing() {", ["overlay.transcribing()"]),
+            ("var recordedSamples: [Float] {", ["recorder.lastSamples"]),
+        ]
+        for (marker, lines) in bindings {
+            let body = try Self.body(of: marker, in: source)
+            #expect(Self.codeLines(body) == lines, "\(marker)\n\(body)")
+        }
     }
 
-    /// From the session ending to the brace that closes the `switch`, so nothing
-    /// leaves ahead of the redraw and nothing follows the failure's slash: a
-    /// `settleIcon()` right after it erased the slash at once, and an oracle
-    /// ending on that line stayed green (audit L3 of part 2b). It comes after
-    /// `finish`, because the rule draws nothing while transcribing, and before
-    /// `deliver`, whose failures draw the slash that has to stay for two seconds.
-    /// On success the redraw is what brings back a slash that arrived during the
-    /// dictation (audit B7 of part 1b).
+    /// From the session ending to the delivery, and the failure's slash with
+    /// nothing after it: a `settleIcon()` right after it erased the slash at
+    /// once (audit L3 of part 2b). The redraw comes after `finish`, because the
+    /// rule draws nothing while transcribing, and before `deliver`, whose
+    /// failures draw the slash that has to stay for two seconds (audit B7 of
+    /// part 1b). That order is `DictationCycle`'s now, held by
+    /// `successDelivers`, `emptyTextIsNotDelivered`, `insertionOutcomes` and
+    /// `transcriptionFailure` in `DictationCycleTests`, where the fake writes
+    /// down whether the cycle was still transcribing when the icon was
+    /// redrawn. Here, that the transcription, the vocabulary, the history and
+    /// the insertion the cycle asks for are the app's own.
     @Test("a finished transcription redraws by the rule, then delivers, and a failure keeps its slash")
     func transcriptionEndWiring() throws {
         let source = try Self.mainSource()
-        let handle = try Self.body(of: "private func handle(_ event: HotkeyMonitor.Event) -> Bool {", in: source)
-        let lines = Self.codeLines(handle)
-        let start = try #require(lines.firstIndex(of: "guard self.transcriptionSession.finish(session) else { return }"),
-                                 "no end of the session:\n\(handle)")
-        let slash = try #require(lines.firstIndex(of: "self.render(.blocked)"), "no slash on failure:\n\(handle)")
-        #expect(Array(lines[start..<min(slash + 2, lines.count)]) == [
-            "guard self.transcriptionSession.finish(session) else { return }",
-            "switch result {",
-            "case .success(let result):",
-            "let corrected = self.vocabulary.apply(to: result.text)",
-            "var line = \"transcribed in \\(result.ms) ms: \\(result.text.count) chars\"",
-            "if corrected != result.text {",
-            "line += \", \\(corrected.count) after replacements\"",
-            "}",
-            "self.log(line)",
-            "self.overlay.hide()",
-            "self.settleIcon()",
-            "self.deliver(corrected)",
-            "case .failure(let failure):",
-            "self.log(\"TRANSCRIPTION FAILED: \\(failure.reason)\")",
-            "self.overlay.hide()",
-            "self.render(.blocked)",
-            "}",
-        ], "the end of the transcription:\n\(handle)")
+        let bindings: [(String, [String])] = [
+            ("var vocabularyPrompt: String? {", ["vocabulary.prompt"]),
+            ("func transcribe(_ samples: [Float], prompt: String?,", [
+                "onProgress: @escaping @Sendable (Int) -> Void) async",
+                "-> Result<(text: String, ms: Int), TranscriptionFailure> {",
+                "await transcription.transcribe(samples, prompt: prompt, onProgress: onProgress)",
+            ]),
+            ("func pillProgress(percent: Int) {", ["overlay.progress(percent: percent)"]),
+            ("func applyReplacements(to text: String) -> String {", ["vocabulary.apply(to: text)"]),
+            ("func addToHistory(_ text: String) {", ["history.add(text)"]),
+            ("func insert(_ text: String) -> TextInjector.Outcome {", ["TextInjector.insert(text)"]),
+        ]
+        for (marker, lines) in bindings {
+            let body = try Self.body(of: marker, in: source)
+            #expect(Self.codeLines(body) == lines, "\(marker)\n\(body)")
+        }
     }
 
+    /// Discarding (tone, recorder cancelled, media, pill, icon by the rule,
+    /// the line) is `DictationCycle`'s, held by `cancel`, `orphanIsDiscarded`
+    /// and `orphanWithoutRecording` in `DictationCycleTests`, the latch by
+    /// `latch`. Here, the app's side of both, and the four menu paths that end
+    /// an orphan recording, each with its own reason.
     @Test("discarding a recording redraws by the rule, held whole")
     func discardWiring() throws {
         let source = try Self.mainSource()
-        let discard = try Self.body(of: "private func discardRecording(reason: String) {", in: source)
-        #expect(Self.codeLines(discard) == [
-            "Feedback.discarded()",
-            "recorder.cancel()",
-            "resumeMedia()",
-            "overlay.hide()",
-            "settleIcon()",
-            "log(\"cancelled: \\(reason)\")",
-        ], "discarding:\n\(discard)")
+        let bindings: [(String, [String])] = [
+            ("func playDiscardTone() {", ["Feedback.discarded()"]),
+            ("func cancelRecording() {", ["recorder.cancel()"]),
+            ("func playLatchTone() {", ["Feedback.latched()"]),
+            ("func pillLatched() {", ["overlay.latch()"]),
+            ("var triggerLabel: String {", ["monitor.trigger.label"]),
+        ]
+        for (marker, lines) in bindings {
+            let body = try Self.body(of: marker, in: source)
+            #expect(Self.codeLines(body) == lines, "\(marker)\n\(body)")
+        }
+        let orphans = source.components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.hasPrefix("//") && $0.contains("endOrphanRecording(") }
+        #expect(orphans == [
+            "cycle.endOrphanRecording(\"the trigger key changed while recording\")",
+            "cycle.endOrphanRecording(\"the hands-free key changed while its own gesture was in flight\")",
+            "cycle.endOrphanRecording(\"a trigger is being chosen\")",
+            "cycle.endOrphanRecording(\"hands-free switched with a recording running\")",
+        ], "the four ways the menu ends an orphan recording: \(orphans)")
     }
 
     /// No condition around the redraw: `StatusIcon.redraw` already draws nothing
-    /// during a dictation, and a second copy of that rule here can drift.
+    /// during a dictation, and a second copy of that rule here can drift. The
+    /// wait and the redraw after it are `DictationCycle.flashIdle`, held by
+    /// `slashStaysForTheWait` and `flashIdleFromTheMenu`; here, the two seconds
+    /// and the redraw the app gives it, and the two menu paths that call it.
     @Test("after two seconds the slash of a failure gives way to the rule, held whole")
     func flashIdleWiring() throws {
         let source = try Self.mainSource()
-        let flash = try Self.body(of: "private func flashIdle() {", in: source)
-        #expect(Self.codeLines(flash) == [
-            "Task { @MainActor in",
-            "try? await Task.sleep(for: .seconds(2))",
-            "self.settleIcon()",
-            "}",
-        ], "the two seconds:\n\(flash)")
+        let wait = try Self.body(of: "func waitBeforeSettling() async {", in: source)
+        #expect(Self.codeLines(wait) == ["try? await Task.sleep(for: .seconds(2))"], "the two seconds:\n\(wait)")
+        let settle = try Self.body(of: "func settleIconAtRest() {", in: source)
+        #expect(Self.codeLines(settle) == ["settleIcon()"], "the redraw after them:\n\(settle)")
+        let calls = source.components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.hasPrefix("//") && $0.contains("flashIdle(") }
+        #expect(calls == ["cycle.flashIdle()", "cycle.flashIdle()"],
+                "the login item's refusal and the update check's: \(calls)")
     }
 
     /// A permission taken away during a dictation and given back: the end of

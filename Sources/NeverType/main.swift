@@ -33,9 +33,8 @@ private func lastRecordingURL() -> URL {
 /// It is an `actor` and not a serial queue on purpose: the whisper.cpp context
 /// must be used serially, and an actor makes the compiler guarantee that. A
 /// serial queue would depend on me remembering to always dispatch through it.
-/// `Result` requires the failure to conform to `Error`; a String does not.
-struct TranscriptionFailure: Error { let reason: String }
-
+/// The failure type, `TranscriptionFailure`, lives in Core with the cycle that
+/// reads it.
 actor TranscriptionService {
     private var transcriber: Transcriber?
     private(set) var status: String = "model not loaded yet"
@@ -182,7 +181,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let menu = NSMenu()
     private let overlay = RecordingOverlay()
     private let transcription = TranscriptionService()
-    private var transcriptionSession = TranscriptionSession()
+    /// Record, transcribe, deliver and fail, in Core and under test: this
+    /// delegate only answers what it asks (`DictationSurroundings`, at the end
+    /// of this file). Lazy because it is handed `self`.
+    private lazy var cycle = DictationCycle(surroundings: self)
     /// A second click while the first still fetches would answer one question
     /// with two alerts in a row.
     private var updateCheckInProgress = false
@@ -270,13 +272,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         setHandsFreeTrigger(HotkeyMonitor.Trigger.named(UserDefaults.standard.string(forKey: Self.handsFreeTriggerKey)))
         monitor.handsFreeEnabled = Self.handsFreeIsOn
-        monitor.onEvent = { [weak self] event in self?.handle(event) ?? false }
+        monitor.onEvent = { [weak self] event in self?.cycle.handle(event) ?? false }
         recorder.onLevel = { [weak self] level in self?.overlay.push(level: level) }
-        recorder.onError = { [weak self] message in
-            self?.overlay.hide()
-            self?.render(.blocked)
-            self?.log(message)
-        }
+        recorder.onError = { [weak self] message in self?.cycle.recorderFailed(message) }
         recorder.onDiagnostic = { [weak self] message in self?.log(message) }
         monitor.start()
         // On screen unless the person turned it off: an accessory app that
@@ -376,260 +374,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         log("icon → \(style.logName) (monochrome), template=\(image.isTemplate), width=\(button.frame.width)")
     }
 
-    // MARK: - Dictation cycle
-
-    /// Returns whether a `.pressed` event started recording. The monitor uses a
-    /// refusal to reset its own latch before the release can arm hands-free.
-    @discardableResult
-    private func handle(_ event: HotkeyMonitor.Event) -> Bool {
-        switch event {
-        case .pressed:
-            // Read once for both uses, so the log line and the decision agree.
-            let microphone = MicrophoneAccess.current
-            let accessibility = HotkeyMonitor.hasAccessibilityPermission
-            logPermissionsIfChanged(microphone: microphone, accessibility: accessibility)
-            // A permission taken away after the watch stopped: watch again, so
-            // the slash this trigger draws goes away once it is back.
-            permissionWatch.start()
-            switch DictationAttempt.decide(
-                microphone: microphone,
-                accessibilityAuthorized: accessibility,
-                isTranscribing: transcriptionSession.isTranscribing,
-                microphoneRequestPending: microphoneRequest.isPending
-            ) {
-            case .waitForTranscription:
-                log("transcription in progress: wait for the result before recording again")
-                return false
-            case .showAccessibilityWarning:
-                render(.blocked)
-                log("Accessibility not granted: recording blocked before capturing audio")
-                // Return the rejection before entering AppKit's nested modal loop.
-                // The monitor resets its latch synchronously from this result;
-                // only the next main-actor turn is allowed to present the alert.
-                Task { @MainActor [weak self] in
-                    self?.showAccessibilityRequiredAlert()
-                }
-                return false
-            case .requestMicrophoneAccess:
-                render(.blocked)
-                log("microphone not answered yet: recording did not start, asking again")
-                // The system prompt is the only place this answer can be given.
-                // Asked after returning, for the same reason as the alert above.
-                Task { @MainActor [weak self] in
-                    self?.askAgainForMicrophone()
-                }
-                return false
-            case .showMicrophoneWaitingAlert:
-                render(.blocked)
-                log("microphone request still open: recording did not start")
-                Task { @MainActor [weak self] in
-                    self?.showMicrophoneWaitingAlert()
-                }
-                return false
-            case .showMicrophoneWarning:
-                render(.blocked)
-                log("microphone \(microphone.rawValue): recording blocked before capturing audio")
-                Task { @MainActor [weak self] in
-                    self?.showMicrophoneRequiredAlert()
-                }
-                return false
-            case .startRecording:
-                break
-            }
-            do {
-                try recorder.start()
-                // After the microphone opened, so a recording that failed to
-                // start leaves the music alone.
-                if Self.pausesMedia { logMediaStart(media.recordingStarted()) }
-                Feedback.started()
-                render(.recording)
-                overlay.show()
-                return true
-            } catch {
-                render(.blocked)
-                log("failed to start recording: \(error)")
-                return false
-            }
-        case .released:
-            guard recorder.isRecording else { return false }
-            Feedback.stopped()
-            let url = recorder.stop()
-            resumeMedia()
-            settleIcon()
-            guard url != nil else {
-                overlay.hide()
-                return false
-            }
-            // The pill stays on screen saying "working" until the text comes
-            // out. Before, it went back to idle here, and the app spent the
-            // whole transcription with no sign of what was happening.
-            overlay.transcribing()
-            let samples = recorder.lastSamples
-            guard let session = transcriptionSession.begin() else { return false }
-            log("recorded: \(samples.count) samples (\(String(format: "%.1f", Double(samples.count) / 16_000)) s)")
-            Task {
-                // The closure is called on the actor's thread, so the hop to
-                // main is written out and checked by the compiler instead of
-                // being assumed. Same shape as `AudioRecorder.onLevel`.
-                let report: @Sendable (Int) -> Void = { percent in
-                    Task { @MainActor in
-                        guard self.transcriptionSession.accepts(session) else { return }
-                        self.overlay.progress(percent: percent)
-                    }
-                }
-                let result = await self.transcription.transcribe(samples, prompt: self.vocabulary.prompt,
-                                                                onProgress: report)
-                guard self.transcriptionSession.finish(session) else { return }
-                switch result {
-                case .success(let result):
-                    // The replacements run here, on the finished text: they are
-                    // deterministic and do not go through the model.
-                    let corrected = self.vocabulary.apply(to: result.text)
-                    // Time and size, never the text. Until 2026-08-29 these lines
-                    // wrote the whole transcription to `nevertype.log` — a copy
-                    // on disk that no doc mentioned and that "Clear History"
-                    // does not delete. The "transcribed in N ms" prefix stays:
-                    // it is what the backlog's latency measurement reads.
-                    var line = "transcribed in \(result.ms) ms: \(result.text.count) chars"
-                    if corrected != result.text {
-                        line += ", \(corrected.count) after replacements"
-                    }
-                    self.log(line)
-                    self.overlay.hide()
-                    // After `finish`, because the rule draws nothing while
-                    // transcribing. Before `deliver`, whose failures draw the
-                    // two-second slash. Without it, a slash that arrived during
-                    // the transcription was lost (audit B7 of part 1b).
-                    self.settleIcon()
-                    self.deliver(corrected)
-                case .failure(let failure):
-                    // Visible signal: without this the dictation vanished in
-                    // silence: the icon is already back at rest, the app has
-                    // no window, and stderr goes nowhere when opened from Finder.
-                    self.log("TRANSCRIPTION FAILED: \(failure.reason)")
-                    self.overlay.hide()
-                    self.render(.blocked)
-                }
-            }
-            return true
-        case .latched:
-            // The recording has been running since the first tap; here only
-            // what keeps it alive changes — the state machine, not the key.
-            Feedback.latched()
-            overlay.latch()
-            log("hands-free locked. Tap \(monitor.trigger.label) to transcribe, Esc to discard.")
-            return true
-        case .cancelled:
-            discardRecording(reason: "regular key pressed during the hold")
-            return true
-        }
-    }
-
-    /// Throws the running recording away: the tone, the pill and the icon all
-    /// go back to rest, and the audio is not transcribed.
-    private func discardRecording(reason: String) {
-        Feedback.discarded()
-        recorder.cancel()
-        resumeMedia()
-        overlay.hide()
-        settleIcon()
-        log("cancelled: \(reason)")
-    }
-
-    private func logMediaStart(_ start: MediaPause.Start) {
-        switch start {
-        case .nothingPlaying: break
-        case .paused(let apps): log("media: paused (\(apps.count) app\(apps.count == 1 ? "" : "s") playing)")
-        case .keptPaused: log("media: still paused from the previous recording")
-        case .commandFailed: log("media: PAUSE FAILED: MediaRemote refused the command or is missing")
-        }
-    }
-
-    /// Plays the music again once the recording is over, kept or discarded.
-    ///
-    /// Not awaited by the caller: the wait for the player's quiet is up to
-    /// 3.5 s (`MediaPause`), and the transcription does not queue behind it.
-    /// Called with the preference off too, so music paused before the switch
-    /// is not left paused.
-    private func resumeMedia() {
-        Task { @MainActor in
-            switch await media.recordingEnded() {
-            case .nothingToResume, .superseded: break
-            case .resumed: log("media: resumed")
-            // The one reading that says the pause did nothing: if MediaRemote
-            // stops reaching other apps in a later macOS, this is the line.
-            case .stillPlaying(let apps):
-                log("media: \(apps.count) app\(apps.count == 1 ? "" : "s") kept playing through the pause; not sending play")
-            case .commandFailed: log("media: PLAY FAILED: MediaRemote refused the command")
-            }
-        }
-    }
-
-    /// Ends a recording whose gesture the monitor has just thrown away.
-    ///
-    /// Switching the key or hands-free resets the state machine, and the
-    /// recording that gesture had started would go on with nothing able to stop
-    /// it: hands-free holds no key to release, and the reset already took the
-    /// state a tap would have finished. Reachable from the menu, which is open
-    /// during a hands-free recording precisely when somebody locked by accident
-    /// and is looking for the way out. Not watched happening: the app was built,
-    /// installed and exercised by hand on 2026-09-01, and switching hands-free
-    /// off in the middle of a recording is the path nobody walked in that pass.
-    private func endOrphanRecording(_ reason: String) {
-        guard recorder.isRecording else { return }
-        discardRecording(reason: reason)
-    }
-
-    /// Puts the text where the cursor is.
-    private func deliver(_ text: String) {
-        guard !text.isEmpty else {
-            log("empty transcription — nothing to insert")
-            return
-        }
-        history.add(text)
-
-        switch TextInjector.insert(text) {
-        case .inserted:
-            break
-        case .blockedBySecureInput:
-            // `IsSecureEventInputEnabled()` is a session-wide flag, not "password
-            // field in focus": some process turned secure input on — a password
-            // field is the common case, but any app can turn it on, including in
-            // the background, and some forget to turn it off. While it is on the
-            // app does not post the ⌘V (whether refusing is right is under
-            // discussion in backlog D3); the text stays on the clipboard and in
-            // the menu.
-            log("secure input is on for this session — did not paste. Some process turned it on (a password field in focus is the common case, but some apps leave it on). The text is on the clipboard and in the menu, under \"Copy Last Transcription\".")
-            render(.blocked)
-            flashIdle()
-        case .noEditableField(let role):
-            // The same three signals as any other insertion failure: the 2 s
-            // slash, the line here, and the text reachable from the menu (it
-            // went into the history above). The message names the way out,
-            // because this is the path that can be wrong on an app nobody here
-            // has tried: if it refuses where you can type, the key turns the
-            // check off and the app goes back to pasting blindly.
-            log("the focused element takes no text (\(role)). Did not paste, so the ⌘V would not become a shortcut in the app in front. The text is on the clipboard and in the menu, under \"Copy Last Transcription\". To turn this check off: defaults write com.nevertype.app \(PasteTarget.checkKey) -bool false")
-            render(.blocked)
-            flashIdle()
-        case .failed(let reason):
-            log("could not insert: \(reason). The text is in the menu.")
-            render(.blocked)
-            flashIdle()
-        }
-    }
-
-    /// Back to the icon at rest after signaling a problem, so the app does not
-    /// stay stuck in an error state because of one dictation, and a slash with
-    /// another cause stays (audit B3 of part 1b). The rule already draws
-    /// nothing during a dictation, so that condition does not repeat here.
-    private func flashIdle() {
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(2))
-            self.settleIcon()
-        }
-    }
-
     private static let clock: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "HH:mm"
@@ -721,7 +465,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             UserDefaults.standard.removeObject(forKey: Self.handsFreeTriggerKey)
             log("hands-free key removed: it is now the trigger")
         }
-        endOrphanRecording("the trigger key changed while recording")
+        cycle.endOrphanRecording("the trigger key changed while recording")
         refreshHoverHint()
         log("trigger is now \(trigger.label)")
     }
@@ -752,7 +496,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             log("hands-free key removed")
         }
         if abandonsAGesture {
-            endOrphanRecording("the hands-free key changed while its own gesture was in flight")
+            cycle.endOrphanRecording("the hands-free key changed while its own gesture was in flight")
         }
     }
 
@@ -768,7 +512,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// says so next to the panel.
     private func openCapturePanel(purpose: TriggerCapture.Purpose,
                                   onChosen: @escaping (HotkeyMonitor.Trigger) -> Void) {
-        endOrphanRecording("a trigger is being chosen")
+        cycle.endOrphanRecording("a trigger is being chosen")
         monitor.stop()
         log("capture panel open: trigger monitor off")
         capturePanel.show(
@@ -799,7 +543,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleHandsFree() {
         monitor.handsFreeEnabled.toggle()
         UserDefaults.standard.set(monitor.handsFreeEnabled, forKey: Self.handsFreeKey)
-        endOrphanRecording("hands-free switched with a recording running")
+        cycle.endOrphanRecording("hands-free switched with a recording running")
         log("hands-free: \(monitor.handsFreeEnabled ? "on" : "off")")
     }
 
@@ -929,7 +673,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// this only draws it (audit A1).
     private func renderResting(_ permissions: PermissionReading = .current) {
         if let visual = StatusIcon.redraw(permissions: permissions, recording: recorder.isRecording,
-                                          transcribing: transcriptionSession.isTranscribing, model: modelState) {
+                                          transcribing: cycle.isTranscribing, model: modelState) {
             render(visual)
         }
     }
@@ -1308,7 +1052,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // reach the user.
             log("could not change 'open at login': \(reason)")
             render(.blocked)
-            flashIdle()
+            cycle.flashIdle()
         }
     }
 
@@ -1335,10 +1079,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // land on the alert instead of the app the person was speaking into.
         // The same refusal as the login item's, with a slash that stays until
         // the recording or the transcription ends.
-        guard !recorder.isRecording, !transcriptionSession.isTranscribing else {
+        guard !recorder.isRecording, !cycle.isTranscribing else {
             log("check for updates: ignored, dictation in progress")
             render(.blocked)
-            flashIdle()
+            cycle.flashIdle()
             return
         }
         updateCheckInProgress = true
@@ -1357,7 +1101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             var waited: Duration = .zero
             while true {
                 let dictating = self.recorder.isRecording
-                    || self.transcriptionSession.isTranscribing
+                    || self.cycle.isTranscribing
                 let next = UpdateCheck.presentation(dictating: dictating, waited: waited)
                 if next == .show { break }
                 if next == .giveUp {
@@ -1496,6 +1240,159 @@ extension AppDelegate: NSMenuDelegate {
 
     func menuDidClose(_ menu: NSMenu) {
         overlay.menuClosed()
+    }
+}
+
+/// What the dictation cycle asks of the app, each member one read or one act
+/// and no decision: the order and the branches are `DictationCycle`'s, under
+/// test. Every member is held line by line by the text oracles of
+/// `MenuLayoutTests`, so a member that starts deciding changes a line.
+extension AppDelegate: DictationSurroundings {
+    var microphoneAccess: MicrophoneAccess {
+        MicrophoneAccess.current
+    }
+
+    var accessibilityGranted: Bool {
+        HotkeyMonitor.hasAccessibilityPermission
+    }
+
+    var microphoneRequestPending: Bool {
+        microphoneRequest.isPending
+    }
+
+    var isRecording: Bool {
+        recorder.isRecording
+    }
+
+    var mediaPauseEnabled: Bool {
+        Self.pausesMedia
+    }
+
+    var recordedSamples: [Float] {
+        recorder.lastSamples
+    }
+
+    var vocabularyPrompt: String? {
+        vocabulary.prompt
+    }
+
+    var triggerLabel: String {
+        monitor.trigger.label
+    }
+
+    func logPermissions(microphone: MicrophoneAccess, accessibility: Bool) {
+        logPermissionsIfChanged(microphone: microphone, accessibility: accessibility)
+    }
+
+    func watchPermissions() {
+        permissionWatch.start()
+    }
+
+    func drawIcon(_ visual: StatusVisual) {
+        render(visual)
+    }
+
+    func settleIconAtRest() {
+        settleIcon()
+    }
+
+    func writeLog(_ line: String) {
+        log(line)
+    }
+
+    func presentAccessibilityAlert() {
+        showAccessibilityRequiredAlert()
+    }
+
+    func askMicrophoneAgain() {
+        askAgainForMicrophone()
+    }
+
+    func presentMicrophoneWaitingAlert() {
+        showMicrophoneWaitingAlert()
+    }
+
+    func presentMicrophoneAlert() {
+        showMicrophoneRequiredAlert()
+    }
+
+    func startRecording() throws {
+        try recorder.start()
+    }
+
+    func stopRecording() -> URL? {
+        recorder.stop()
+    }
+
+    func cancelRecording() {
+        recorder.cancel()
+    }
+
+    func pauseMedia() -> MediaPause.Start {
+        media.recordingStarted()
+    }
+
+    func resumeMedia() async -> MediaPause.End {
+        await media.recordingEnded()
+    }
+
+    func playStartTone() {
+        Feedback.started()
+    }
+
+    func playStopTone() {
+        Feedback.stopped()
+    }
+
+    func playLatchTone() {
+        Feedback.latched()
+    }
+
+    func playDiscardTone() {
+        Feedback.discarded()
+    }
+
+    func showPill() {
+        overlay.show()
+    }
+
+    func hidePill() {
+        overlay.hide()
+    }
+
+    func pillTranscribing() {
+        overlay.transcribing()
+    }
+
+    func pillLatched() {
+        overlay.latch()
+    }
+
+    func pillProgress(percent: Int) {
+        overlay.progress(percent: percent)
+    }
+
+    func transcribe(_ samples: [Float], prompt: String?,
+                    onProgress: @escaping @Sendable (Int) -> Void) async
+        -> Result<(text: String, ms: Int), TranscriptionFailure> {
+        await transcription.transcribe(samples, prompt: prompt, onProgress: onProgress)
+    }
+
+    func applyReplacements(to text: String) -> String {
+        vocabulary.apply(to: text)
+    }
+
+    func addToHistory(_ text: String) {
+        history.add(text)
+    }
+
+    func insert(_ text: String) -> TextInjector.Outcome {
+        TextInjector.insert(text)
+    }
+
+    /// The two seconds a failure's slash stays on the icon.
+    func waitBeforeSettling() async {
+        try? await Task.sleep(for: .seconds(2))
     }
 }
 
