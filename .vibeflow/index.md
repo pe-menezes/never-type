@@ -105,8 +105,9 @@ patterns:
 | `scripts/fetch-model.sh` | Põe o modelo no lugar: o instalado, o de `models/` ou o download, sempre com o sha256 fixado |
 | `scripts/setup-bench.sh` | Constrói os modelos da bancada a partir do CDN da OpenAI; é também a saída de quem não alcança o Hugging Face |
 | `scripts/bench.sh` | Mede latência e qualidade por modelo |
-| `scripts/install.sh` | O comando único: compila, busca o modelo, encerra o app, troca em `/Applications`, abre e conduz as permissões |
-| `scripts/test-install-scripts.py` | Os scripts de instalação contra um servidor em 127.0.0.1, em cópias com os valores fixados trocados |
+| `scripts/app-location.sh` | Só funções: onde o app mora (`/Applications` ou `~/Applications`) e se este usuário consegue trocá-lo; a única resposta que `install.sh`, `verify-install.sh` e `update.sh` leem |
+| `scripts/install.sh` | O comando único: decide a pasta, compila, busca o modelo, encerra o app, troca no lugar decidido, abre e conduz as permissões |
+| `scripts/test-install-scripts.py` | Os scripts de instalação contra um servidor em 127.0.0.1, em cópias com os valores fixados e `/Applications` trocados, HOME temporário e um repositório local como remoto do `update.sh` |
 | `scripts/test-install-audit.py` | Os mesmos scripts quando a rodada não segue o caminho simples: interrompida, duas ao mesmo tempo, pasta sem escrita, primeira instalação, caminho com espaço e acento, atualização |
 | `docs/model-choice.md` | Qual modelo foi escolhido, com os números |
 | `docs/pitfalls.md` | O que quebrou, e o custo medido de cada erro |

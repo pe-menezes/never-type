@@ -15,7 +15,6 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-APP="/Applications/NeverType.app"
 MODEL="$HOME/Library/Application Support/NeverType/models/ggml-large-v3-turbo-q5_0.bin"
 # Truncated at every launch, and the app writes a `permissions:` line at launch
 # and whenever a reading changes (`PermissionLog` in NeverTypeCore holds the
@@ -63,12 +62,26 @@ problem() {
 # work.
 [ -x "$REPO_ROOT/scripts/install.sh" ] || fail "could not find $REPO_ROOT/scripts/install.sh.
       Run this script from inside the cloned repository, not from a loose copy."
+[ -f "$REPO_ROOT/scripts/app-location.sh" ] || fail "could not find $REPO_ROOT/scripts/app-location.sh.
+      Run this script from inside the cloned repository, not from a loose copy."
+# shellcheck source=app-location.sh
+source "$REPO_ROOT/scripts/app-location.sh"
 
 # --- the app ------------------------------------------------------------------
 
+# Where the app is, not where it would go: this script checks and never
+# installs, so a /Applications this user cannot write changes nothing here.
+find_installed_app
+APP="$APP_PATH"
+USER_APP="$HOME/Applications/$APP_BUNDLE"
+
 info "Application"
-if [ -d "$APP" ]; then
+if [ -n "$APP" ]; then
   ok "installed at $APP"
+  if [ -n "$APP_OTHER_COPY" ]; then
+    warn "a second copy of NeverType is at $APP_OTHER_COPY; checked $APP, the one
+      install.sh and update.sh keep up to date. Nothing deletes the other one."
+  fi
   # The diagnostics go to a variable instead of /dev/null: a signature that does
   # not verify needs to say why, or the next step is guessing.
   if signature="$(codesign --verify --strict "$APP" 2>&1)"; then
@@ -100,8 +113,10 @@ if [ -d "$APP" ]; then
     fi
   fi
 else
-  problem "$APP does not exist.
+  problem "NeverType is not installed: neither $SYSTEM_APPLICATIONS/$APP_BUNDLE nor $USER_APP exists.
       Run: bash scripts/install.sh"
+  # Named for the messages below, which say how to open and where to find it.
+  APP="$SYSTEM_APPLICATIONS/$APP_BUNDLE or $USER_APP"
 fi
 
 # --- the process --------------------------------------------------------------
@@ -109,9 +124,11 @@ fi
 info "Process"
 if pid="$(pgrep -x NeverType)"; then
   ok "running (pid $pid)"
-else
+elif [ -n "$APP_PATH" ]; then
   problem "NeverType is not running.
       Open it: open $APP"
+else
+  problem "NeverType is not running, and it is not installed (above)."
 fi
 
 # --- the model ----------------------------------------------------------------

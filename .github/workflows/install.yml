@@ -1,15 +1,27 @@
-# Installs NeverType from scratch on a macOS runner, with the one command of
-# docs/INSTALL.md: bash scripts/install.sh.
+# Installs NeverType on macOS runners with the commands of docs/INSTALL.md, in
+# the two situations the scripts have to agree on where the app lives
+# (scripts/app-location.sh):
 #
-# What it proves: on a Mac that has the Command Line Tools and nothing else,
-# today's pinned downloads still take a clone to an app in /Applications,
-# signed, running, with the app reporting Metal and its warm-up inference
-# finished. "Nothing else" is enforced, not assumed: every step that runs a
-# script of this project sees only /usr/bin:/bin:/usr/sbin:/sbin on the PATH,
-# and a step fails if brew, cmake, whisper-cli or whisper-quantize answer there.
-# So the run covers the model download from Hugging Face (fetch-model.sh) and
-# the cmake download from Kitware (scripts/pinned-cmake.sh), both checked by
-# sha256 against what the scripts pin.
+# - macos-26, a Mac without an administrator: before installing, /Applications
+#   loses the user's write permission (`sudo chmod g-w /Applications`; it is
+#   root:admin, mode 775) and a step proves it did. bash scripts/install.sh has
+#   to put the app in ~/Applications, verify-install.sh has to pass there, and
+#   the app has to load the model. The same command runs a second time: the app
+#   stays in ~/Applications, no copy appears in /Applications, and it opens again.
+# - macos-15, the Mac of someone who updates: a clone of the previous version
+#   (the first parent of the commit under test) installs into /Applications, and
+#   that clone's own scripts/update.sh brings in the commit under test. At the
+#   end the version stamped in the app is the tested commit, the app runs and
+#   writes its model line. It is the path of everyone who already has the app,
+#   and until 2026-12-22 no machine had ever run it.
+#
+# Both start from a Mac that has the Command Line Tools and nothing else, which
+# is enforced, not assumed: every step that runs a script of this project sees
+# only /usr/bin:/bin:/usr/sbin:/sbin on the PATH, and a step fails if brew,
+# cmake, whisper-cli or whisper-quantize answer there. So both cover the model
+# download from Hugging Face (fetch-model.sh) and the cmake download from
+# Kitware (scripts/pinned-cmake.sh), both checked by sha256 against what the
+# scripts pin.
 #
 # The installation broke from 2026-09-12 to 2026-09-21 because a Homebrew
 # rename moved a path, nothing in this repository changed, and a contributor
@@ -26,6 +38,7 @@
 # What stays out, with no pretense of coverage:
 # - Granting Microphone and Accessibility: TCC needs a person. verify-install.sh
 #   only warns, and here it reads microphone=notDetermined accessibility=missing.
+#   So whether Accessibility survives an update is not proven here either.
 # - Actually dictating: the key, audio capture, speech transcription and pasting
 #   at the cursor. The deepest point reached is the app's warm-up inference.
 # - xcode-select --install: the runner already has the Command Line Tools, plus
@@ -34,8 +47,12 @@
 #   by scripts/build-app.sh to make the signing certificate.
 # - Metal speed: the GPU here is an Apple Paravirtual device.
 # - The bench (scripts/setup-bench.sh, with Homebrew and Python), a network
-#   that blocks Hugging Face, copying the model from another machine,
-#   scripts/update.sh, and macOS 14.
+#   that blocks Hugging Face, copying the model from another machine, and
+#   macOS 14.
+# - An app in /Applications that this user cannot replace, and two copies at
+#   once: scripts/test-install-scripts.py covers them with temporary folders,
+#   and no runner here starts that way. Neither does an update of an app that
+#   lives in ~/Applications.
 #
 # A network failure (Hugging Face, GitHub releases, the GitHub API) also turns
 # this red with nothing broken in the installation, so reread a red run before
@@ -55,9 +72,9 @@ on:
     # scheduled failures to the person who last changed the cron.
     - cron: "17 9 * * 4"
   workflow_dispatch:
-  # Only the files a person runs to install. Each job downloads the 547 MB
-  # model and the 89 MB cmake package, about 1.3 GB per round, so a Swift PR
-  # stays with ci.yml, which builds and tests it and never opens the app: a
+  # Only the files a person runs to install or update. Each job downloads the
+  # 547 MB model and the 89 MB cmake package, about 1.3 GB per round, so a Swift
+  # PR stays with ci.yml, which builds and tests it and never opens the app: a
   # launch or model-load break from Swift shows up here in the next weekly run
   # that happens. There is no push to main for the same cost per commit.
   # setup-bench.sh and model-artifacts.sh left this list: installing no longer
@@ -65,10 +82,12 @@ on:
   pull_request:
     paths:
       - .github/workflows/install.yml
+      - scripts/app-location.sh
       - scripts/build-app.sh
       - scripts/fetch-model.sh
       - scripts/install.sh
       - scripts/pinned-cmake.sh
+      - scripts/update.sh
       - scripts/verify-install.sh
 
 permissions:
@@ -80,15 +99,22 @@ concurrency:
 
 jobs:
   install:
-    name: Install from scratch (${{ matrix.os }})
+    name: ${{ matrix.title }} (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
+        include:
+          - os: macos-26
+            scenario: no-admin
+            title: Install without an administrator
+          - os: macos-15
+            scenario: update
+            title: Update from the previous commit
     runs-on: ${{ matrix.os }}
     # With the system PATH and the pinned cmake, build-app.sh took 118 s on
     # macos-15 and 132 s on macos-26, and the model came down in 12 s and 9 s
-    # (2026-12-22). The limit leaves room for a slow download.
+    # (2026-12-22). The update job builds twice, the second time with vendor/
+    # already in place. The limit leaves room for a slow download.
     timeout-minutes: 40
     # No cache of any kind, on purpose: a cached model or cmake package is the
     # failure this workflow exists to see.
@@ -101,10 +127,13 @@ jobs:
     # These steps copy docs/INSTALL.md by hand, and leaving docs/ out of `paths` is
     # a choice: a change there has to be repeated here.
     steps:
+      # The whole history: the update job starts from the first parent of the
+      # commit under test, and a shallow checkout does not have it.
       - name: Check out repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       # docs/INSTALL.md sends people to the Command Line Tools, and the runner
       # defaults to a full Xcode. Measured with this selection: Swift 6.1.2 and
@@ -135,6 +164,7 @@ jobs:
           done
           for path in \
             "/Applications/NeverType.app" \
+            "$HOME/Applications/NeverType.app" \
             "$HOME/Library/Application Support/NeverType" \
             "$HOME/Library/Keychains/nevertype-signing.keychain-db" \
             models vendor build .cache; do
@@ -151,46 +181,14 @@ jobs:
           echo "PATH is $PATH, with no brew, cmake, whisper-cli or whisper-quantize"
           command -v bash curl git swift
 
-      - name: Install as docs/INSTALL.md says
-        run: |
-          export PATH="$SYSTEM_PATH"
-          bash scripts/install.sh
-
-      # install.sh is green with a cmake from anywhere, and the step above says
-      # there was none: the package in .cache/ is what proves the download path
-      # of scripts/pinned-cmake.sh ran.
-      - name: Prove cmake came from the pinned package
-        run: |
-          export PATH="$SYSTEM_PATH"
-          package=".cache/cmake-4.5.2-macos-universal.tar.gz"
-          pinned="$(sed -n 's/^CMAKE_SHA256="\([0-9a-f]*\)"$/\1/p' scripts/pinned-cmake.sh)"
-          got="$(shasum -a 256 "$package" | cut -d' ' -f1)"
-          echo "$package: $got"
-          if [ -z "$pinned" ] || [ "$got" != "$pinned" ]; then
-            echo "::error::the cmake package is not the pinned one: expected $pinned, got $got"
-            exit 1
-          fi
-
-      # The wait passes no judgment: verify-install.sh is what lists everything
-      # wrong at once, a missing process included.
-      - name: Verify the installation
-        run: |
-          export PATH="$SYSTEM_PATH"
-          for _ in $(seq 1 20); do
-            if pgrep -x NeverType >/dev/null; then
-              break
-            fi
-            sleep 1
-          done
-          bash scripts/verify-install.sh
-
-      # verify-install.sh proves the process is alive and the model is valid by
-      # bytes. Only the app says it loaded it, and a word search in this log would
-      # prove nothing (.vibeflow/conventions.md, Don'ts). So the whole line has to
-      # match what prepare() in Sources/NeverType/main.swift writes when
-      # usesMetal is true and warmUp() succeeded. Ending in `ms` refuses
-      # "(WARM-UP FAILED)", and starting with `Metal ·` refuses "CPU (SLOW)" and
-      # the text of a load error.
+      # The waits for the app's model line, written once and run after every
+      # launch below. verify-install.sh proves the process is alive and the
+      # model is valid by bytes. Only the app says it loaded it, and a word
+      # search in this log would prove nothing (.vibeflow/conventions.md,
+      # Don'ts). So the whole line has to match what prepare() in
+      # Sources/NeverType/main.swift writes when usesMetal is true and warmUp()
+      # succeeded. Ending in `ms` refuses "(WARM-UP FAILED)", and starting with
+      # `Metal ·` refuses "CPU (SLOW)" and the text of a load error.
       #
       # `Metal ·` is what the app reports. It proves ggml registered a Metal device
       # and the model loaded and warmed up, and it does not say which backend the
@@ -199,8 +197,9 @@ jobs:
       #
       # The line appeared after 37 s (macos-15) and 30 s (macos-26), and the 180 s
       # limit leaves room for a slower paravirtual GPU.
-      - name: Prove the app loaded the model
+      - name: Write the check of the app's model line
         run: |
+          cat > "$RUNNER_TEMP/model-line.sh" <<'CHECK'
           set -euo pipefail
           log="$HOME/Library/Application Support/NeverType/nevertype.log"
           limit=180
@@ -240,11 +239,227 @@ jobs:
             exit 1
           fi
           echo "model loaded and NeverType still running"
+          CHECK
+          bash -n "$RUNNER_TEMP/model-line.sh"
+
+      # The user is in the admin group, and the admin group is what writes in
+      # /Applications (root:admin, 775). Without g+w the folder is what a person
+      # without an administrator sees. Both the test and a real write are
+      # checked: `[ -w ]` alone would trust the same permission bits this step
+      # just changed.
+      - name: Take away the write permission in /Applications
+        if: matrix.scenario == 'no-admin'
+        run: |
+          ls -ld /Applications
+          sudo chmod g-w /Applications
+          ls -ld /Applications
+          if [ -w /Applications ]; then
+            echo "::error::/Applications still accepts writing from $(id -un)"
+            exit 1
+          fi
+          probe=/Applications/.nevertype-write-probe
+          if touch "$probe" 2>/dev/null; then
+            rm -f "$probe"
+            echo "::error::a file could be created in /Applications"
+            exit 1
+          fi
+          echo "/Applications refuses writing from $(id -un), groups: $(id -Gn)"
+          {
+            echo "APP_REPO=$GITHUB_WORKSPACE"
+            echo "APP_PATH=$HOME/Applications/NeverType.app"
+            echo "OTHER_PATH=/Applications/NeverType.app"
+          } >> "$GITHUB_ENV"
+
+      # A local bare repository plays the remote: its main is the commit under
+      # test, and the clone is moved back to the first parent. update.sh then
+      # sees a branch that tracks a remote one with something new on it, which
+      # is what the clone of someone who installed earlier sees. Without the
+      # upstream, update.sh refuses before fetching (scripts/update.sh).
+      - name: Clone the previous commit, tracking the one under test
+        if: matrix.scenario == 'update'
+        run: |
+          tested="$(git rev-parse HEAD)"
+          previous="$(git rev-parse HEAD^1)"
+          remote="$RUNNER_TEMP/remote.git"
+          clone="$RUNNER_TEMP/previous"
+          git init --quiet --bare "$remote"
+          git push --quiet "$remote" "$tested:refs/heads/main"
+          git clone --quiet --branch main "$remote" "$clone"
+          git -C "$clone" reset --quiet --hard "$previous"
+          if [ "$(git -C "$clone" rev-parse HEAD)" != "$previous" ] \
+              || [ "$(git -C "$clone" rev-parse '@{u}')" != "$tested" ]; then
+            echo "::error::the clone is not at $previous tracking $tested"
+            exit 1
+          fi
+          echo "previous $previous, under test $tested"
+          git -C "$clone" log --oneline -1 "$previous"
+          {
+            echo "APP_REPO=$clone"
+            echo "APP_PATH=/Applications/NeverType.app"
+            echo "OTHER_PATH=$HOME/Applications/NeverType.app"
+            echo "TESTED=$tested"
+          } >> "$GITHUB_ENV"
+
+      # In the update job this installs the previous version, as its own
+      # docs/INSTALL.md said back then.
+      - name: Install as docs/INSTALL.md says
+        run: |
+          cd "$APP_REPO"
+          export PATH="$SYSTEM_PATH"
+          bash scripts/install.sh
+
+      - name: Prove the previous version is the one installed
+        if: matrix.scenario == 'update'
+        run: |
+          export PATH="$SYSTEM_PATH"
+          expected="$(git -C "$APP_REPO" rev-parse --short HEAD)"
+          # plutil reads the file itself. `defaults read` goes through the
+          # preferences cache, and the same path is read again after the update.
+          got="$(plutil -extract NeverTypeCommit raw -o - "$APP_PATH/Contents/Info.plist")"
+          echo "installed $got, previous commit $expected"
+          if [ "$got" != "$expected" ]; then
+            echo "::error::the app in $APP_PATH is $got, not the previous commit $expected"
+            exit 1
+          fi
+
+      # The previous clone's update.sh is the one that runs, as for anyone who
+      # updates: `git pull` swaps the file under it and it goes on calling the
+      # new build-app.sh, install.sh and verify-install.sh with no arguments.
+      #
+      # The log goes first so the model line checked afterwards can only come
+      # from the updated app: the app opens it for every line and does not
+      # create it (main.swift, log(_:)), and a new launch does.
+      - name: Update with the previous version's scripts/update.sh
+        if: matrix.scenario == 'update'
+        run: |
+          cd "$APP_REPO"
+          export PATH="$SYSTEM_PATH"
+          for _ in $(seq 1 20); do
+            if pgrep -x NeverType >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          before="$(pgrep -x NeverType || true)"
+          echo "running before the update: ${before:-nothing}"
+          echo "BEFORE_PID=$before" >> "$GITHUB_ENV"
+          rm -f "$HOME/Library/Application Support/NeverType/nevertype.log"
+          bash scripts/update.sh
+
+      # install.sh is green with a cmake from anywhere, and the step that
+      # proves a clean Mac says there was none: the package in .cache/ is what
+      # proves the download path of scripts/pinned-cmake.sh ran.
+      - name: Prove cmake came from the pinned package
+        run: |
+          cd "$APP_REPO"
+          export PATH="$SYSTEM_PATH"
+          package=".cache/cmake-4.5.2-macos-universal.tar.gz"
+          pinned="$(sed -n 's/^CMAKE_SHA256="\([0-9a-f]*\)"$/\1/p' scripts/pinned-cmake.sh)"
+          got="$(shasum -a 256 "$package" | cut -d' ' -f1)"
+          echo "$package: $got"
+          if [ -z "$pinned" ] || [ "$got" != "$pinned" ]; then
+            echo "::error::the cmake package is not the pinned one: expected $pinned, got $got"
+            exit 1
+          fi
+
+      # The wait passes no judgment: verify-install.sh is what lists everything
+      # wrong at once, a missing process included.
+      - name: Verify the installation
+        run: |
+          cd "$APP_REPO"
+          export PATH="$SYSTEM_PATH"
+          for _ in $(seq 1 20); do
+            if pgrep -x NeverType >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          bash scripts/verify-install.sh
+
+      # One app, in the folder this job expects, and no copy in the other: a
+      # second copy is the state the scripts warn about and never fix.
+      - name: Prove the app is where it should be, and only there
+        run: |
+          export PATH="$SYSTEM_PATH"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "::error::no app at $APP_PATH"
+            exit 1
+          fi
+          if [ -e "$OTHER_PATH" ]; then
+            echo "::error::a copy appeared at $OTHER_PATH"
+            exit 1
+          fi
+          codesign --verify --deep --strict "$APP_PATH"
+          echo "the app is at $APP_PATH, signed, and $OTHER_PATH does not exist"
+
+      - name: Prove the version in the app is the commit under test
+        if: matrix.scenario == 'update'
+        run: |
+          export PATH="$SYSTEM_PATH"
+          head="$(git -C "$APP_REPO" rev-parse HEAD)"
+          if [ "$head" != "$TESTED" ]; then
+            echo "::error::update.sh left the clone at $head, not at $TESTED"
+            exit 1
+          fi
+          expected="$(git -C "$APP_REPO" rev-parse --short HEAD)"
+          got="$(plutil -extract NeverTypeCommit raw -o - "$APP_PATH/Contents/Info.plist")"
+          echo "installed $got, commit under test $expected"
+          if [ "$got" != "$expected" ]; then
+            echo "::error::the app in $APP_PATH is $got after the update, not $expected"
+            exit 1
+          fi
+          now="$(pgrep -x NeverType || true)"
+          if [ -z "$now" ] || [ "$now" = "$BEFORE_PID" ]; then
+            echo "::error::the running NeverType is ${now:-none}, and before the update it was ${BEFORE_PID:-none}"
+            exit 1
+          fi
+          echo "NeverType runs as pid $now, before the update it was ${BEFORE_PID:-none}"
+
+      - name: Prove the app loaded the model
+        run: bash "$RUNNER_TEMP/model-line.sh"
+
+      # Running the one command again is what anyone does to update without
+      # update.sh, and it must not discover the old /Applications way: the app
+      # stays in ~/Applications, where its Accessibility permission belongs.
+      - name: Run the same command again
+        if: matrix.scenario == 'no-admin'
+        run: |
+          cd "$APP_REPO"
+          export PATH="$SYSTEM_PATH"
+          before="$(pgrep -x NeverType || true)"
+          echo "running before the second run: ${before:-nothing}"
+          echo "BEFORE_PID=$before" >> "$GITHUB_ENV"
+          rm -f "$HOME/Library/Application Support/NeverType/nevertype.log"
+          bash scripts/install.sh
+
+      - name: Prove the second run kept it in ~/Applications and opened it again
+        if: matrix.scenario == 'no-admin'
+        run: |
+          export PATH="$SYSTEM_PATH"
+          if [ ! -d "$APP_PATH" ] || [ -e "$OTHER_PATH" ]; then
+            echo "::error::after the second run, $APP_PATH exists: $([ -d "$APP_PATH" ] && echo yes || echo no), $OTHER_PATH exists: $([ -e "$OTHER_PATH" ] && echo yes || echo no)"
+            exit 1
+          fi
+          for _ in $(seq 1 20); do
+            if pgrep -x NeverType >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          now="$(pgrep -x NeverType || true)"
+          if [ -z "$now" ] || [ "$now" = "$BEFORE_PID" ]; then
+            echo "::error::the running NeverType is ${now:-none}, and before the second run it was ${BEFORE_PID:-none}"
+            exit 1
+          fi
+          echo "NeverType runs again as pid $now, from $APP_PATH"
+          bash "$RUNNER_TEMP/model-line.sh"
 
       # Reads the log on failures too, and states what a green job leaves
       # unproven. It never decides the result of the job.
       - name: Summarize what this run saw and what stays out
         if: always()
+        env:
+          SCENARIO: ${{ matrix.scenario }}
         run: |
           set +e
           log="$HOME/Library/Application Support/NeverType/nevertype.log"
@@ -257,7 +472,11 @@ jobs:
           {
             echo "### What this run proved, with only $SYSTEM_PATH on the PATH"
             echo
-            echo "One command, bash scripts/install.sh, on a Mac with the Command Line Tools and no Homebrew, cmake or Python setup: it built the app with the pinned cmake package, downloaded the pinned model, installed and opened the app. A red step above says where that stopped."
+            if [ "$SCENARIO" = "no-admin" ]; then
+              echo "A Mac without an administrator: with /Applications not writable, the one command, bash scripts/install.sh, on a Mac with the Command Line Tools and no Homebrew, cmake or Python setup, built the app with the pinned cmake package, downloaded the pinned model, installed it into ~/Applications and opened it; run again, it kept the app there and opened it again. A red step above says where that stopped."
+            else
+              echo "The Mac of someone who updates: a clone of the previous commit installed into /Applications with the Command Line Tools and no Homebrew, cmake or Python setup, and that clone's scripts/update.sh brought in the commit under test, rebuilt, reinstalled in place and opened the app. A red step above says where that stopped."
+            fi
             echo
             echo "### What the app wrote"
             echo
@@ -269,11 +488,12 @@ jobs:
             cat <<'EOF'
           ### What this workflow does not prove
 
-          - Granting Microphone and Accessibility: TCC needs a person. verify-install.sh only warns, and here it reads microphone=notDetermined accessibility=missing.
+          - Granting Microphone and Accessibility: TCC needs a person. verify-install.sh only warns, and here it reads microphone=notDetermined accessibility=missing. So whether Accessibility survives an update is not proven here either.
           - Actually dictating: the key, audio capture, speech transcription and pasting at the cursor. The deepest point reached is the app's warm-up inference.
           - xcode-select --install: the runner already has the Command Line Tools, plus git and a full Xcode that only stops being the selected one. Any other tool the system already ships goes unproven too, such as /usr/bin/openssl, used by scripts/build-app.sh to make the signing certificate.
           - Metal speed: the GPU here is an Apple Paravirtual device.
-          - The bench (scripts/setup-bench.sh, with Homebrew and Python), a network that blocks Hugging Face, copying the model from another machine, scripts/update.sh, and macOS 14.
+          - The bench (scripts/setup-bench.sh, with Homebrew and Python), a network that blocks Hugging Face, copying the model from another machine, and macOS 14.
+          - An app in /Applications that this user cannot replace, two copies at once, and an update of an app that lives in ~/Applications: scripts/test-install-scripts.py covers them with temporary folders.
           EOF
           } >> "$GITHUB_STEP_SUMMARY"
           exit 0

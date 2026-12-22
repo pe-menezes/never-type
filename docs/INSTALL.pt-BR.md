@@ -28,7 +28,8 @@ abaixo, com o texto a dizer.
 | Disparar `xcode-select --install` e esperar | Qualquer coisa com `security list-keychains` |
 | Recompilar depois de falha de build | Apagar `~/Library/Keychains/nevertype-signing.keychain-db` |
 | Repetir um download interrompido | Escrever fora do repositório e de `~/Library/Application Support/NeverType/` |
-| Rodar `bash scripts/fetch-model.sh` para modelo ausente ou inválido | Instalar em `/Applications` sem permissão de escrita |
+| Rodar `bash scripts/fetch-model.sh` para modelo ausente ou inválido | Trocar um app em `/Applications` quando este usuário não escreve lá |
+| | Mudar o app entre `/Applications` e `~/Applications`, ou apagar uma cópia |
 | | Desativar verificação para fazer um passo passar |
 
 A linha do keychain não é excesso de zelo. `security list-keychains -s`
@@ -89,8 +90,9 @@ git clone https://github.com/pe-menezes/never-type.git nevertype && cd nevertype
 bash scripts/install.sh
 ```
 
-Nesta ordem, ele confere o Mac, compila, busca o modelo, encerra o NeverType que
-estiver rodando, instala em `/Applications`, verifica a assinatura e abre o app.
+Nesta ordem, ele confere o Mac e decide onde o app fica, compila, busca o
+modelo, encerra o NeverType que estiver rodando, instala, verifica a assinatura
+e abre o app.
 **Leva alguns minutos na primeira vez**. É normal, não interrompa. Rodado de
 novo, não refaz trabalho pronto.
 
@@ -101,11 +103,29 @@ novo, não refaz trabalho pronto.
 - **O modelo.** Veja abaixo. Tudo o que pode falhar na rede acontece antes de
   mexer no app instalado.
 
-Ele recusa sistemas incompatíveis e falta de permissão de escrita em
-`/Applications`. Nesse caso, peça ajuda a um administrador ou combine a
-instalação em `~/Applications`. Os scripts `verify-install.sh` e `update.sh`
-usam `/Applications`; em outro caminho, a verificação exige conferir o app
-instalado e ditar uma frase.
+Ele recusa sistemas incompatíveis.
+
+### Onde o app fica
+
+Em `/Applications/NeverType.app` quando este usuário escreve em
+`/Applications`, e em `~/Applications/NeverType.app` quando não escreve, como
+num Mac de empresa sem administrador: o `install.sh` cria `~/Applications` se
+faltar e diz em uma linha que ali não precisa de administrador. O
+`verify-install.sh` e o `update.sh` acham o app nos dois lugares.
+
+App já instalado é trocado **onde está**, e nunca muda de pasta: o macOS prende
+a Acessibilidade ao app naquele lugar, e mudar obriga a dar a permissão de novo.
+Dois casos param antes de compilar, e os dois são **PARE E PERGUNTE**:
+
+- **O app está em `/Applications` e este usuário não escreve lá.** Nada é
+  tocado, e a mensagem dá as duas saídas: quem administra o Mac atualiza, ou
+  apaga `/Applications/NeverType.app`, e então `bash scripts/install.sh`
+  instala em `~/Applications` e a Acessibilidade é dada de novo para o app no
+  lugar novo. Qual das duas é decisão da pessoa.
+- O mesmo, com uma segunda cópia em `~/Applications`.
+
+Com uma cópia em cada pasta e `/Applications` aceitando escrita, os scripts
+atualizam a de `/Applications` e dizem onde está a outra. Nenhum script a apaga.
 
 ### O modelo
 
@@ -209,7 +229,12 @@ corte some sozinho cerca de um segundo depois de ligar a Acessibilidade.
 
 > Abra **Ajustes do Sistema › Privacidade e Segurança › Acessibilidade** e
 > **ligue o NeverType** na lista. Se ele não estiver lá, clique no **+** e escolha
-> `/Applications/NeverType.app`.
+> o NeverType na pasta **Aplicativos**. Se ele também não estiver lá, ele está
+> na pasta Aplicativos dentro da sua pasta pessoal: nessa janela, aperte
+> **⌘⇧H** e abra **Aplicativos**.
+
+O instalador imprime o caminho que usou, em "Installing into …"; diga esse à
+pessoa.
 >
 > Isso é o que deixa o app enviar o comando de colar no cursor. Sem isso, tentar
 > ditar abre um aviso em vez de gravar um áudio que não poderá ser inserido.
@@ -264,13 +289,19 @@ igual não faz nada. Havendo diferença: traz, compila, instala e roda a
 verificação. Modelo que o app aceita fica como está, então a atualização não
 baixa modelo.
 
-**Ele para em seis casos. Em dois deles você também para:**
+Ele lê o commit instalado no app onde ele está, em `/Applications` ou
+`~/Applications`, e a reinstalação troca o app nesse mesmo lugar.
+
+**Ele para em sete casos. Em três deles você também para:**
 
 - **Alterações locais não commitadas.** Ele lista e recusa. **Não rode
   `git reset --hard` nem `git stash` por conta própria**. Commitar, guardar ou
   descartar é decisão da pessoa, e descartar apaga trabalho dela.
 - **Pull que não é fast-forward.** A branch local divergiu da remota. Resolver
   isso sozinho pode perder commits dela. Pergunte.
+- **App em `/Applications` que este usuário não consegue trocar.** Ele para
+  antes do pull e de compilar, com as duas saídas de "Onde o app fica" acima.
+  Pergunte.
 
 Nos outros quatro a mensagem diz o que fazer: o diretório não é um clone git
 (clone e rode `build-app.sh` e `install.sh`); o clone não tem remoto; o `fetch`

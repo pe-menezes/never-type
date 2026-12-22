@@ -3,6 +3,48 @@
 Registro das decisões de arquitetura, a mais recente primeiro. O backlog guarda
 a lista curta em "Decidido e fechado"; aqui fica o contexto de cada uma.
 
+### 2026-12-22: O app mora em `/Applications` ou em `~/Applications`, e quem decide é uma biblioteca só
+**Decision:** `scripts/app-location.sh` (só funções) é a única resposta para
+"onde o NeverType mora", lida por `install.sh`, `verify-install.sh` e
+`update.sh`. A tabela: app só em `/Applications` com escrita, atualiza lá; app
+só em `/Applications` sem escrita, para; app só em `~/Applications`, atualiza
+lá, com ou sem escrita em `/Applications`; app nas duas com escrita, atualiza o
+de `/Applications` e avisa onde está o outro; nas duas sem escrita, para; sem
+app e com escrita, instala em `/Applications`; sem app e sem escrita, instala
+em `~/Applications`, criada se faltar, com uma linha dizendo que ali não
+precisa de administrador. Parar é antes de compilar no `install.sh` e antes do
+`git fetch` e do `git pull` no `update.sh`, com o app que roda intacto e as
+duas saídas escritas: quem administra o Mac atualiza, ou apaga a cópia de
+`/Applications`, e então o próprio `install.sh` instala em `~/Applications`. O
+`verify-install.sh` confere o app onde ele está (`/Applications` primeiro),
+avisa com duas cópias e diz qual conferiu, e sem app nenhum cita os dois
+lugares e o comando. O app nunca muda de pasta sozinho e nenhum script apaga a
+segunda cópia. O `install.yml` passou a provar os dois caminhos que nenhuma
+máquina tinha rodado: no macos-26, `/Applications` sem escrita
+(`sudo chmod g-w`), instalação em `~/Applications` e segunda rodada no mesmo
+lugar; no macos-15, um clone do primeiro pai instala em `/Applications` e o
+`update.sh` desse clone traz o commit testado.
+**Context:** Num Mac sem administrador, como o de empresa, a pessoa não escreve
+em `/Applications` (`root:admin`, modo 775). O `install.sh` recusava e mandava
+copiar o app à mão para `~/Applications`, e dali nem o verificador nem a
+atualização achavam o app; o `LoginItem.isInstalledLocation` já aceitava os
+dois lugares. O app assinado abre de `~/Applications`, a assinatura confere ali
+e o modelo carrega no Metal com `/Applications` sem escrita, no macos-15 e no
+macos-26 (medido em 22/12 na rodada 51034243231). A Acessibilidade é do app
+naquele caminho: mudar de pasta obriga a pessoa a dar a permissão de novo. O
+`update.sh` que roda numa atualização é o antigo (o `git pull` troca o arquivo
+no meio) e chama os scripts novos sem argumento, por isso o `install.sh` decide
+sozinho, sem depender de quem o chamou.
+**Discarded alternatives:** Sempre `~/Applications` (moveria o app de todo
+mundo que já instalou em `/Applications` e derrubaria a Acessibilidade dessas
+pessoas). Perguntar à pessoa onde instalar (ela não tem como saber qual pasta
+guarda a permissão, um agente instalando não teria o que responder, e a tabela
+decide pelo que dá para medir: onde o app está e se a pasta aceita escrita).
+Mover o app para
+`/Applications` quando a escrita aparece (mesma queda da Acessibilidade, num
+momento que a pessoa não escolheu). Apagar a cópia extra (pode ser a que a
+pessoa usa e já tem a permissão; o script diz onde está e a decisão é dela).
+
 ### 2026-12-22: Instalar é um comando, e o Mac só precisa das Command Line Tools
 **Decision:** `bash scripts/install.sh` compila, busca o modelo, encerra o app
 que roda, troca o instalado e abre, nessa ordem. O modelo desce pronto:

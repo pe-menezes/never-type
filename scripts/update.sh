@@ -11,8 +11,6 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-APP="/Applications/NeverType.app"
-PLIST="$APP/Contents/Info.plist"
 
 info() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 ok()   { printf '\033[1;32m  ok\033[0m %s\n' "$*"; }
@@ -43,6 +41,17 @@ fi
       There is nowhere to fetch a new version from. If the repository was copied
       instead of cloned, clone it again — or ask whoever gave you the project for
       the URL."
+
+# Before the pull and the build: an app this user cannot replace would cost
+# minutes of compiling and then stop in install.sh, with the repository already
+# moved ahead of the app. install.sh decides again on its own, so an update.sh
+# from before this check, still running after the pull swapped this file, gets
+# the same answer from it.
+# shellcheck source=app-location.sh
+source "$REPO_ROOT/scripts/app-location.sh"
+locate_app || fail "$APP_ERROR"
+APP="$APP_PATH"
+PLIST="$APP/Contents/Info.plist"
 
 info "Looking for a new version"
 git -C "$REPO_ROOT" fetch --quiet || fail "could not reach the remote. Network?"

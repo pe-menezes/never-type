@@ -1,9 +1,11 @@
 #!/bin/bash
-# Installs NeverType into /Applications.
+# Installs NeverType into /Applications, or into ~/Applications when this user
+# cannot write in /Applications.
 #
-# Fixed path on purpose: together with the stable signing identity, it is what
-# makes the Accessibility permission survive. Moving the app afterwards breaks
-# the grant and macOS asks again.
+# The folder is decided once, by scripts/app-location.sh, and an installed app
+# is replaced where it is: together with the stable signing identity, the fixed
+# place is what makes the Accessibility permission survive. Moving the app
+# afterwards breaks the grant and macOS asks again.
 #
 # The order is the point: checks, compile, model, quit the running app, swap,
 # open. Everything that can fail on the network or on the compiler happens while
@@ -12,7 +14,8 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SOURCE="$REPO_ROOT/build/NeverType.app"
-DEST="/Applications/NeverType.app"
+# shellcheck source=app-location.sh
+source "$REPO_ROOT/scripts/app-location.sh"
 MODEL_DIR="$HOME/Library/Application Support/NeverType/models"
 MODEL="ggml-large-v3-turbo-q5_0.bin"
 
@@ -24,12 +27,19 @@ fail() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 [ "$(uname -s)" = "Darwin" ] || fail "only runs on macOS."
 [ "$(uname -m)" = "arm64" ]  || fail "needs Apple Silicon: without Metal, transcription is far too slow."
 
-# Checked now, not after minutes of compiling: on a managed Mac or with a
-# non-admin user, /Applications is not writable, and finding that out at the end
-# is the surest way to make the person give up.
-[ -w /Applications ] || fail "no write permission in /Applications.
-      Ask someone with administrator rights, or install elsewhere:
-        cp -R build/NeverType.app ~/Applications/"
+# Decided now, not after minutes of compiling: on a managed Mac or with a
+# non-admin user, /Applications is not writable, and finding out at the end that
+# the installed app cannot be replaced is the surest way to make the person give
+# up. Until 2026-12-22 this refused outright and said to copy the app by hand
+# into ~/Applications, where neither verify-install.sh nor update.sh found it.
+locate_app || fail "$APP_ERROR"
+DEST="$APP_PATH"
+if [ "$APP_INSTALLED" = no ] && [ "$APP_FOLDER" != "$SYSTEM_APPLICATIONS" ]; then
+  info "$SYSTEM_APPLICATIONS is not writable for this user, so NeverType goes into $APP_FOLDER, which needs no administrator"
+fi
+if [ -n "$APP_OTHER_COPY" ]; then
+  warn "a second copy of NeverType is at $APP_OTHER_COPY. It is left as it is; the one updated here is $DEST."
+fi
 
 # --- the app ------------------------------------------------------------------
 
@@ -98,6 +108,7 @@ if pgrep -x NeverType >/dev/null; then
   done
   pgrep -x NeverType >/dev/null && fail "NeverType did not quit. Quit it from the menu bar menu and run again."
 fi
+mkdir -p "$APP_FOLDER"
 rm -rf "$DEST"
 cp -R "$SOURCE" "$DEST"
 codesign --verify --deep --strict "$DEST" || fail "the signature does not verify at $DEST."
@@ -110,7 +121,10 @@ ok "installed and verified"
 
 # --- permissions --------------------------------------------------------------
 
-cat <<'MSG'
+# Unquoted so the Accessibility paragraph names the folder decided above: the
+# app lives in one of two places, and the + button in System Settings needs the
+# right one.
+cat <<MSG
 
 ==> Two permissions are left for you to grant
 
@@ -128,6 +142,7 @@ cat <<'MSG'
 
   If the Accessibility window does not show up, go to
   System Settings › Privacy & Security › Accessibility and turn on NeverType.
+  If it is not in the list, click + and choose $DEST.
 
 ==> How to use
 
