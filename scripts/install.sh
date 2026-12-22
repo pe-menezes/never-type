@@ -149,8 +149,9 @@ cat <<'MSG'
   Right ⌃, or another supported modifier, Fn or an extra mouse button through
   "Other key or mouse button…", which takes the next press) and the sounds are
   under "Hotkey"; the latest transcriptions under "Copy Last Transcription" and
-  "History", where clicking copies and "Clear History" deletes the file; terms
-  and replacements under "Vocabulary…". Clicking the floating orb opens that
+  "History", where clicking copies; "Clear History…" asks, then deletes the
+  transcriptions and the audio kept on disk; terms and replacements under
+  "Vocabulary…". Clicking the floating orb opens that
   same menu, which is how you reach it in full screen. Holding Option as it
   opens adds the trigger, the model and the version.
 

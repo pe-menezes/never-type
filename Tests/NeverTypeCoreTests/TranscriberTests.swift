@@ -134,6 +134,15 @@ struct ModelStoreTests {
             _ = try Transcriber(modelURL: url)
         }
     }
+
+    /// The model alert shows this since part 2b, and it said only what went
+    /// wrong. The way out comes in order: memory first, then a model that the
+    /// script checks again by its sha256.
+    @Test("a model that does not fit in memory says what to do")
+    func contextFailedNamesTheWayOut() {
+        #expect("\(TranscriberError.contextFailed)"
+                == "could not load the model into memory. Close other apps to free memory or, if that does not help, run scripts/fetch-model.sh")
+    }
 }
 
 

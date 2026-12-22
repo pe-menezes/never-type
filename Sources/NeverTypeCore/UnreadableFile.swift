@@ -73,13 +73,7 @@ public struct UnreadableFile: Sendable {
     /// Moves `url` to the first free `<stem>.unreadable-<stamp>[-n].json`.
     private func setAside(_ url: URL) throws -> URL {
         let folder = url.deletingLastPathComponent()
-        let base = Self.unreadableName(for: url, at: now(), timeZone: timeZone)
-        var candidate = folder.appendingPathComponent(base)
-        var n = 2
-        while FileManager.default.fileExists(atPath: candidate.path) {
-            candidate = folder.appendingPathComponent(Self.suffixed(base, n))
-            n += 1
-        }
+        let candidate = Self.firstFree(in: folder, named: Self.unreadableName(for: url, at: now(), timeZone: timeZone))
         // `moveItem` itself refuses an existing destination, so a file that
         // appears between the check and the move is not overwritten either.
         try move(url, candidate)
@@ -88,12 +82,30 @@ public struct UnreadableFile: Sendable {
 
     /// `historico.json` at 2026-12-21 21:13:05 → `historico.unreadable-20261221-211305.json`.
     public static func unreadableName(for url: URL, at date: Date, timeZone: TimeZone) -> String {
+        "\(prefix(for: url))\(stamp(date, timeZone: timeZone)).\(url.pathExtension)"
+    }
+
+    /// `YYYYMMDD-HHMMSS` in `timeZone`. Also the name of an audio kept in
+    /// `pending/` (`KeptAudio`): one stamp for every file the app sets aside.
+    public static func stamp(_ date: Date, timeZone: TimeZone) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.timeZone = timeZone
         formatter.dateFormat = "yyyyMMdd-HHmmss"
-        return "\(prefix(for: url))\(formatter.string(from: date)).\(url.pathExtension)"
+        return formatter.string(from: date)
+    }
+
+    /// `name` in `folder`, or the first `<stem>-<n>.<ext>` from 2 on that is
+    /// free. The caller's move must still refuse an existing destination.
+    static func firstFree(in folder: URL, named name: String) -> URL {
+        var candidate = folder.appendingPathComponent(name)
+        var n = 2
+        while FileManager.default.fileExists(atPath: candidate.path) {
+            candidate = folder.appendingPathComponent(suffixed(name, n))
+            n += 1
+        }
+        return candidate
     }
 
     /// The set-aside copies of `url` in its folder, in any order.

@@ -60,18 +60,27 @@ public final class TranscriptHistory {
         return true
     }
 
-    public func clear() {
+    /// The set-aside unreadable histories in the folder, which "Clear
+    /// History" deletes with the rest.
+    public var setAsideCopies: [URL] { UnreadableFile.setAsideCopies(of: url) }
+
+    /// Answers the files still on disk afterwards, read again: a removal that
+    /// failed used to stay in silence.
+    @discardableResult
+    public func clear() -> [URL] {
         entries.removeAll()
         // Removes the file, not just the contents: an empty file named like a
         // history still says a history existed.
         try? FileManager.default.removeItem(at: url)
         // A set-aside unreadable history is one more copy of what the person
         // said, and "Clear History" promises none is left.
-        for copy in UnreadableFile.setAsideCopies(of: url) {
+        for copy in setAsideCopies {
             try? FileManager.default.removeItem(at: copy)
         }
         // With the blocking file gone there is nothing left to overwrite.
         if !FileManager.default.fileExists(atPath: url.path) { canSave = true }
+        let left = FileManager.default.fileExists(atPath: url.path) ? [url] : []
+        return left + setAsideCopies.sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
     // MARK: - Disk

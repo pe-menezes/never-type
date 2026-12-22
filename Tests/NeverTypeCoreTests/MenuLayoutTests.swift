@@ -23,6 +23,7 @@ struct MenuLayoutTests {
                             accessibility: Bool = true,
                             option: Bool = false,
                             history: Int = 0,
+                            kept: Bool = false,
                             trigger: String = "Right ⌘",
                             handsFree: Bool = true,
                             handsFreeKey: String? = nil,
@@ -35,6 +36,7 @@ struct MenuLayoutTests {
                               accessibilityAuthorized: accessibility,
                               showsDiagnostics: option,
                               historyCount: history,
+                              keptFiles: kept,
                               triggerLabel: trigger,
                               handsFreeEnabled: handsFree,
                               handsFreeKeyLabel: handsFreeKey,
@@ -58,6 +60,7 @@ struct MenuLayoutTests {
             .separator,
             .copyLastTranscription,
             .history(count: 30),
+            .clearHistory,
             .separator,
             .startAtLogin(enabled: false),
             .quit,
@@ -85,6 +88,7 @@ struct MenuLayoutTests {
             .separator,
             .copyLastTranscription,
             .history(count: 30),
+            .clearHistory,
             .separator,
             .model,
             .version,
@@ -290,12 +294,15 @@ struct MenuLayoutTests {
     }
 
     /// A second copy launched together with the first used to read both files
-    /// before the lock sent it away: reading one it could not decode, it set
-    /// that file aside, and the first copy, which had read it fine, went on
-    /// saving to a name that was no longer there (never-type-nucleo part 2b).
-    /// The lock, the log, the two reads, and each problem in the log, in that
-    /// order, with no read anywhere else in the file.
-    @Test("the history and the vocabulary are read only after the instance lock, and their problems logged")
+    /// before the lock sent it away. Both read a file that could not be read,
+    /// one set it aside, the other's rename failed, and that copy saved
+    /// nothing until it was reopened (`UnreadableFile.Load.blocked`,
+    /// never-type-nucleo part 2b). The recovery of a `recording.wav` is held
+    /// the same way since part 3: before the lock, a second copy would take
+    /// the first's recording in progress to `pending/`. The lock, the log, the
+    /// two reads, each problem in the log and the recovery, in that order,
+    /// with no read or recovery anywhere else in the file.
+    @Test("the history, the vocabulary and the kept audio are read only after the instance lock, and logged")
     func personFilesAfterTheLock() throws {
         let source = try Self.mainSource()
         let code = source.components(separatedBy: "\n")
@@ -322,6 +329,9 @@ struct MenuLayoutTests {
                               || $0.hasPrefix("private lazy var vocabulary =") } == [
             "private var vocabulary: Vocabulary!",
         ], "a property with a value would read the file when the delegate is made, before the lock")
+        #expect(code.filter { $0.contains(".recover()") } == [
+            "if let line = keptAudio.recover() { log(line) }",
+        ], "the recovery runs in one place")
 
         let launch = Self.codeLines(try Self.body(
             of: "func applicationDidFinishLaunching(_ notification: Notification) {", in: source))
@@ -332,12 +342,13 @@ struct MenuLayoutTests {
             "vocabulary = Vocabulary(url: Self.vocabularyURL)",
             "for problem in [history.loadProblem, vocabulary.loadProblem] {",
             "if let problem { log(problem) }",
+            "if let line = keptAudio.recover() { log(line) }",
         ]
         let positions = order.map { launch.firstIndex(of: $0) }
         #expect(positions.allSatisfy { $0 != nil }, "launch:\n\(launch)")
         let found = positions.compactMap { $0 }
         #expect(found == found.sorted() && found.first == 0,
-                "the lock first, then the log, the two reads and the problems: \(positions)")
+                "the lock first, then the log, the two reads, the problems and the recovery: \(positions)")
     }
 
     /// The `permissions:` line at launch, before the prompts, and the call
@@ -429,6 +440,7 @@ struct MenuLayoutTests {
             "for problem in [history.loadProblem, vocabulary.loadProblem] {",
             "if let problem { log(problem) }",
             "}",
+            "if let line = keptAudio.recover() { log(line) }",
             "removeLegacyTranscriptFile()",
             "storeFirstPauseMedia(ranBefore: ranBefore)",
             "statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)",
@@ -513,8 +525,9 @@ struct MenuLayoutTests {
             "func presentMicrophoneAlert() {",
             "func presentModelAlert() {",
             "func startRecording() throws {",
-            "func stopRecording() -> URL? {",
+            "func stopRecording() -> RecordingEnd? {",
             "func cancelRecording() {",
+            "func keepRecording(_ file: RecordingEnd.File, as place: KeptAudio.Place) -> String? {",
             "func pauseMedia() -> MediaPause.Start {",
             "func resumeMedia() async -> MediaPause.End {",
             "func playStartTone() {",
@@ -535,8 +548,8 @@ struct MenuLayoutTests {
         ], "the members the cycle is given:\n\(members)")
         // Every line of the extension is a member, a body held below, or a
         // closing brace: nothing between two members.
-        #expect(Self.codeLines(surroundings).count == 39 * 3 + 2,
-                "39 members of one line each, the transcription's on three:\n\(surroundings)")
+        #expect(Self.codeLines(surroundings).count == 40 * 3 + 2,
+                "40 members of one line each, the transcription's on three:\n\(surroundings)")
     }
 
     /// The model state is recorded in one place, the end of the load held
@@ -622,7 +635,9 @@ struct MenuLayoutTests {
         let bindings: [(String, [String])] = [
             ("var isRecording: Bool {", ["recorder.isRecording"]),
             ("func playStopTone() {", ["Feedback.stopped()"]),
-            ("func stopRecording() -> URL? {", ["recorder.stop()"]),
+            ("func stopRecording() -> RecordingEnd? {", ["recorder.stop()"]),
+            ("func keepRecording(_ file: RecordingEnd.File, as place: KeptAudio.Place) -> String? {",
+             ["keptAudio.keep(file, as: place)"]),
             ("func resumeMedia() async -> MediaPause.End {", ["await media.recordingEnded()"]),
             ("func settleIconAtRest() {", ["settleIcon()"]),
             ("func hidePill() {", ["overlay.hide()"]),
@@ -868,6 +883,8 @@ struct MenuLayoutTests {
             "accessibilityAuthorized: HotkeyMonitor.hasAccessibilityPermission,",
             "showsDiagnostics: NSEvent.modifierFlags.contains(.option),",
             "historyCount: history.entries.count,",
+            "keptFiles: keptAudio.holdsAudio(includingRecording: !(recorder.isRecording || cycle.isTranscribing))",
+            "|| !history.setAsideCopies.isEmpty,",
             "triggerLabel: monitor.trigger.label,",
             "handsFreeEnabled: monitor.handsFreeEnabled,",
             "handsFreeKeyLabel: monitor.handsFreeTrigger?.label,",
@@ -945,6 +962,8 @@ struct MenuLayoutTests {
             "let item = NSMenuItem(title: \"History (\\(count))\", action: nil, keyEquivalent: \"\")",
             "item.submenu = historyMenu()",
             "return item",
+            "case .clearHistory:",
+            "return action(\"Clear History…\", #selector(clearHistory))",
             "case .model:",
             "return disabled(\"Model: \\(modelStatus)\")",
             "case .version:",
@@ -1417,5 +1436,272 @@ struct MenuLayoutTests {
           ])
     func vocabularyTitle(terms: Int, replacements: Int, title: String) {
         #expect(MenuLayout.vocabularyTitle(terms: terms, replacements: replacements) == title)
+    }
+
+    // MARK: - Clear History (never-type-nucleo part 3)
+
+    /// It lived in the History submenu, which only appears from the second
+    /// transcription, so a failed audio in `pending/` or a lone `last.wav`
+    /// had no way out of the disk.
+    @Test("Clear History sits at the root under the history block, whenever anything is kept",
+          arguments: [
+            (0, true, [MenuLayout.Row.separator, .clearHistory]),
+            (1, false, [MenuLayout.Row.separator, .copyLastTranscription, .clearHistory]),
+            (1, true, [MenuLayout.Row.separator, .copyLastTranscription, .clearHistory]),
+            (2, false, [MenuLayout.Row.separator, .copyLastTranscription, .history(count: 2), .clearHistory]),
+          ])
+    func clearHistoryAtTheRoot(history: Int, kept: Bool, block: [MenuLayout.Row]) {
+        let rows = MenuLayout.rows(for: conditions(history: history, kept: kept))
+        #expect(rows == [
+            .hotkey(trigger: "Right ⌘"),
+            .handsFree(enabled: true),
+            .vocabulary,
+            .pillAlwaysVisible(enabled: true),
+            .pauseMedia(enabled: true),
+        ] + block + [
+            .separator,
+            .startAtLogin(enabled: false),
+            .quit,
+        ], "\(rows)")
+    }
+
+    @Test("with nothing kept and nothing transcribed there is nothing to clear")
+    func nothingToClear() {
+        #expect(!MenuLayout.rows(for: conditions(history: 0, kept: false)).contains(.clearHistory))
+    }
+
+    @Test("the question counts the transcriptions and the audio that never became text",
+          arguments: [
+            (1, 0, "This deletes 1 transcription, along with any audio NeverType kept. It cannot be undone."),
+            (30, 0, "This deletes 30 transcriptions, along with any audio NeverType kept. It cannot be undone."),
+            (1, 1, "This deletes 1 transcription and 1 recording that was never transcribed, along with any other audio NeverType kept. It cannot be undone."),
+            (2, 3, "This deletes 2 transcriptions and 3 recordings that were never transcribed, along with any other audio NeverType kept. It cannot be undone."),
+            (0, 1, "This deletes 1 recording that was never transcribed, along with any other audio NeverType kept. It cannot be undone."),
+            (0, 4, "This deletes 4 recordings that were never transcribed, along with any other audio NeverType kept. It cannot be undone."),
+            (0, 0, "This deletes the copy of what you said that is still on disk: the audio of the last dictation, or a history that could not be read. It cannot be undone."),
+          ])
+    func clearQuestion(transcriptions: Int, pending: Int, text: String) {
+        #expect(MenuLayout.clearQuestion(transcriptions: transcriptions, pendingAudio: pending) == text)
+    }
+
+    @Test("the question that comes back says why, before the numbers",
+          arguments: [
+            (1, 0, "The history changed while this was open. This deletes 1 transcription, along with any audio NeverType kept. It cannot be undone."),
+            (30, 2, "The history changed while this was open. This deletes 30 transcriptions and 2 recordings that were never transcribed, along with any other audio NeverType kept. It cannot be undone."),
+            (0, 0, "The history changed while this was open. This deletes the copy of what you said that is still on disk: the audio of the last dictation, or a history that could not be read. It cannot be undone."),
+          ])
+    func clearQuestionChanged(transcriptions: Int, pending: Int, text: String) {
+        #expect(MenuLayout.clearQuestion(transcriptions: transcriptions, pendingAudio: pending, changed: true) == text)
+    }
+
+    // MARK: - Clear History deletes only what the question showed
+
+    /// A dictation that ends with the question open changes the lists. Until
+    /// 2026-12-22 the question counted before the alert and the deletion
+    /// read again after "Delete": the question showed N and N+1 went, the
+    /// extra one sometimes the only copy of audio that never became text
+    /// (audit 3, D1).
+    private static func entry(_ n: Int) -> TranscriptEntry {
+        TranscriptEntry(text: "dictation \(n)", date: Date(timeIntervalSince1970: TimeInterval(n)))
+    }
+
+    private static func pending(_ name: String) -> URL {
+        URL(fileURLWithPath: "/nowhere/NeverType/pending/\(name).wav")
+    }
+
+    private static func reading(_ entries: ClosedRange<Int>?, _ pending: [String] = []) -> MenuLayout.ClearReading {
+        MenuLayout.ClearReading(transcriptions: entries.map { $0.reversed().map(entry) } ?? [],
+                                pendingAudio: pending.map(Self.pending))
+    }
+
+    /// Plays the disk and the person: each read takes the next reading (the
+    /// last one repeats), each question takes the next answer. Answers what
+    /// was confirmed, every question asked and how many reads there were.
+    private static func run(readings: [MenuLayout.ClearReading], answers: [Bool])
+        -> (confirmed: MenuLayout.ClearReading?, asked: [String], reads: Int) {
+        var reads = 0
+        var asked: [String] = []
+        let confirmed = MenuLayout.confirmClear(
+            read: {
+                defer { reads += 1 }
+                return readings[min(reads, readings.count - 1)]
+            },
+            ask: { question in
+                asked.append(question)
+                return asked.count <= answers.count ? answers[asked.count - 1] : false
+            })
+        return (confirmed, asked, reads)
+    }
+
+    private static func question(_ r: MenuLayout.ClearReading, changed: Bool = false) -> String {
+        MenuLayout.clearQuestion(transcriptions: r.transcriptions.count, pendingAudio: r.pendingAudio.count,
+                                 changed: changed)
+    }
+
+    @Test("nothing changes behind the question: one question, and what it showed is confirmed")
+    func clearNothingChanges() {
+        let shown = Self.reading(1...3, ["20261221-211305"])
+        let run = Self.run(readings: [shown], answers: [true])
+        #expect(run.confirmed == shown)
+        #expect(run.asked == [Self.question(shown)])
+    }
+
+    @Test("a transcription enters behind the question: it comes back with the new numbers, and that is what goes")
+    func clearTranscriptionEnters() {
+        let shown = Self.reading(1...3)
+        let after = Self.reading(1...4)
+        let run = Self.run(readings: [shown, after], answers: [true, true])
+        #expect(run.confirmed == after)
+        #expect(run.asked == [Self.question(shown), Self.question(after, changed: true)])
+        #expect(run.asked.last?.contains("4 transcriptions") == true)
+    }
+
+    @Test("audio enters pending/ behind the question: it comes back with the new numbers, and that is what goes")
+    func clearPendingAudioEnters() {
+        let shown = Self.reading(1...2)
+        let after = Self.reading(1...2, ["20261222-014500"])
+        let run = Self.run(readings: [shown, after], answers: [true, true])
+        #expect(run.confirmed == after)
+        #expect(run.asked == [Self.question(shown), Self.question(after, changed: true)])
+        #expect(run.asked.last?.contains("1 recording that was never transcribed") == true)
+    }
+
+    /// The cap of 30 keeps the count still while the list moves: a count
+    /// would let the new transcription go without being asked about.
+    @Test("the list changes and the count does not: the question still comes back")
+    func clearSameCountOtherList() {
+        let shown = Self.reading(1...TranscriptHistory.limit, ["20261221-211305"])
+        let after = Self.reading(2...(TranscriptHistory.limit + 1), ["20261221-211305"])
+        #expect(shown.transcriptions.count == after.transcriptions.count)
+        let run = Self.run(readings: [shown, after], answers: [true, true])
+        #expect(run.confirmed == after)
+        #expect(run.asked == [Self.question(shown), Self.question(after, changed: true)])
+    }
+
+    @Test("the list changes twice: it comes back each time, and the last one shown is what goes")
+    func clearChangesTwice() {
+        let first = Self.reading(1...2)
+        let second = Self.reading(1...3)
+        let third = Self.reading(1...3, ["20261222-014500"])
+        let run = Self.run(readings: [first, second, third], answers: [true, true, true])
+        #expect(run.confirmed == third)
+        #expect(run.asked == [Self.question(first), Self.question(second, changed: true),
+                              Self.question(third, changed: true)])
+    }
+
+    @Test("Cancel on the first question deletes nothing")
+    func clearCancelFirst() {
+        let run = Self.run(readings: [Self.reading(1...3)], answers: [false])
+        #expect(run.confirmed == nil)
+        #expect(run.asked.count == 1)
+    }
+
+    @Test("Cancel on the question that came back deletes nothing")
+    func clearCancelSecond() {
+        let shown = Self.reading(1...3)
+        let after = Self.reading(1...4)
+        let run = Self.run(readings: [shown, after], answers: [true, false])
+        #expect(run.confirmed == nil)
+        #expect(run.asked == [Self.question(shown), Self.question(after, changed: true)])
+    }
+
+    @Test("what could not be deleted is named the way it is found in the folder")
+    func leftoverNames() {
+        let folder = URL(fileURLWithPath: "/nowhere/NeverType")
+        let names = MenuLayout.leftoverNames([
+            folder.appendingPathComponent("last.wav"),
+            folder.appendingPathComponent("pending/20261221-211305.wav"),
+            URL(fileURLWithPath: "/elsewhere/historico.json"),
+        ], in: folder)
+        #expect(names == ["last.wav", "pending/20261221-211305.wav", "historico.json"])
+        #expect(MenuLayout.leftoverText(names)
+                == "These files are still on disk: last.wav, pending/20261221-211305.wav, historico.json. "
+                + "They are in ~/Library/Application Support/NeverType/, and can be deleted by hand.")
+    }
+
+    /// The question is one click from the root, so it is held whole: the
+    /// shared gate first, Delete and Cancel, Esc on Cancel, and only Delete
+    /// answers yes.
+    @Test("Clear History asks behind the shared gate, with Delete and Cancel, held whole")
+    func clearQuestionWiring() throws {
+        let source = try Self.mainSource()
+        let ask = try Self.body(of: "private func askToClear(_ question: String) -> Bool {", in: source)
+        #expect(Self.codeLines(ask) == [
+            "guard permissionAlertGate.begin() else { return false }",
+            "defer { permissionAlertGate.end() }",
+            "NSApp.activate(ignoringOtherApps: true)",
+            "let alert = NSAlert()",
+            "alert.alertStyle = .warning",
+            "alert.messageText = \"Clear History?\"",
+            "alert.informativeText = question",
+            "alert.addButton(withTitle: \"Delete\").hasDestructiveAction = true",
+            "alert.addButton(withTitle: \"Cancel\").keyEquivalent = \"\\u{1b}\"",
+            "return alert.runModal() == .alertFirstButtonReturn",
+        ], "the question, line by line:\n\(ask)")
+    }
+
+    /// The order is the guarantee: the question asked until what it showed
+    /// is still on disk, the dictation read after it, the samples forgotten, every copy deleted
+    /// with a `recording.wav` in use spared, and what is left named in the
+    /// log and in an alert the question's gate no longer holds.
+    @Test("Clear History deletes every copy but the dictation in progress, and says what is left, held whole")
+    func clearHistoryWiring() throws {
+        let source = try Self.mainSource()
+        let clear = try Self.body(of: "@objc private func clearHistory() {", in: source)
+        #expect(Self.codeLines(clear) == [
+            "guard let confirmed = MenuLayout.confirmClear(",
+            "read: { MenuLayout.ClearReading(transcriptions: history.entries, pendingAudio: keptAudio.pendingAudio()) },",
+            "ask: { askToClear($0) }",
+            ") else {",
+            "log(\"clear history: not confirmed, nothing deleted\")",
+            "return",
+            "}",
+            "let dictating = recorder.isRecording || cycle.isTranscribing",
+            "recorder.forgetLastSamples()",
+            "let left = history.clear() + keptAudio.clear(includingRecording: !dictating)",
+            "guard !left.isEmpty else {",
+            "log(\"history cleared: \\(confirmed.transcriptions.count) transcriptions and \"",
+            "+ \"\\(confirmed.pendingAudio.count) audio files not yet transcribed\"",
+            "+ (dictating ? \"; the dictation in progress is kept\" : \"\"))",
+            "return",
+            "}",
+            "let names = MenuLayout.leftoverNames(left, in: keptAudio.folder)",
+            "log(\"history cleared, but these could not be deleted: \\(names.joined(separator: \", \"))\")",
+            "showClearLeftoversAlert(names)",
+        ], "Clear History, line by line:\n\(clear)")
+
+        try Self.expectAlert("private func showClearLeftoversAlert(_ names: [String]) {", in: source,
+                             title: "\"Some files could not be deleted\"",
+                             text: "MenuLayout.leftoverText(names)",
+                             buttons: ["\"OK\""],
+                             shown: ["_ = alert.runModal()"])
+
+        // The submenu lists the history and nothing else now.
+        let submenu = try Self.body(of: "private func historyMenu() -> NSMenu {", in: source)
+        #expect(!submenu.contains("clearHistory"), "Clear History left the submenu:\n\(submenu)")
+        let code = source.components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.hasPrefix("//") }
+        #expect(code.filter { $0.contains("#selector(clearHistory)") } == [
+            "return action(\"Clear History…\", #selector(clearHistory))",
+        ], "one item reaches Clear History")
+    }
+
+    /// The recorder writes where the kept audio reads, and makes room through
+    /// it before each dictation opens the file.
+    @Test("the recorder writes to the kept audio's recording.wav, and asks it for room")
+    func recorderWiring() throws {
+        let source = try Self.mainSource()
+        let code = source.components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.hasPrefix("//") }
+        #expect(code.filter { $0.contains("KeptAudio(") } == [
+            "private let keptAudio = KeptAudio(folder: appFolderURL())",
+        ])
+        let recorder = try Self.body(of: "private lazy var recorder = AudioRecorder(destination: keptAudio.recordingURL,", in: source)
+        #expect(Self.codeLines(recorder) == ["makeRoom: { [kept = keptAudio] in kept.makeRoom() })"], "\(recorder)")
+        #expect(code.filter { $0.contains("AudioRecorder(") } == [
+            "private lazy var recorder = AudioRecorder(destination: keptAudio.recordingURL,",
+        ])
     }
 }

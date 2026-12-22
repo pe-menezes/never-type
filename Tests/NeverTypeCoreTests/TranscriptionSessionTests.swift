@@ -64,10 +64,14 @@ struct TranscriptionSessionTests {
         let reads = source.components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.hasPrefix("//") && $0.contains("isTranscribing") }
+        // Since part 3, Clear History and the menu ask too: the
+        // `recording.wav` of a dictation being transcribed is that dictation.
         #expect(reads == [
+            "let dictating = recorder.isRecording || cycle.isTranscribing",
             "transcribing: cycle.isTranscribing, model: modelState,",
+            "keptFiles: keptAudio.holdsAudio(includingRecording: !(recorder.isRecording || cycle.isTranscribing))",
             "guard !recorder.isRecording, !cycle.isTranscribing else {",
             "|| self.cycle.isTranscribing",
-        ], "the icon rule and the update check ask the cycle: \(reads)")
+        ], "the icon rule, the update check, Clear History and the menu ask the cycle: \(reads)")
     }
 }

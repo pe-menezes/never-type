@@ -3,6 +3,37 @@
 Registro das decisões de arquitetura, a mais recente primeiro. O backlog guarda
 a lista curta em "Decidido e fechado"; aqui fica o contexto de cada uma.
 
+### 2026-12-21: O áudio que não virou texto fica guardado, e "Clear History…" sobe para a raiz
+**Decision:** O nome do arquivo diz o estado do áudio, numa regra só do Core
+(`KeptAudio`): `recording.wav` gravando e transcrevendo; `last.wav` quando virou
+texto ou voltou vazio, no lugar do anterior, só depois de o texto estar no
+histórico e entregue; `pending/<AAAAMMDD-HHMMSS>.wav` quando a transcrição
+falhou ou o app morreu no meio (levado na abertura seguinte, depois da trava e
+do log, com o cabeçalho consertado por `WAVHeader.repair`). O carimbo é a data da
+última escrita, pelo mesmo `UnreadableFile.stamp`; nome ocupado ganha sufixo, e
+nada em `pending/` é sobrescrito. Arquivo sem amostra sai, troca de nome que
+falha vira linha no log. No gravador a memória vem antes do disco: o arquivo é a
+cópia de segurança, e a falta dele nunca impede nem encurta um ditado
+(`RecordingSink`, `RecordingEnd`). "Clear History…" sai do submenu, aparece na
+raiz sempre que há algo guardado, pergunta antes com as contagens, poupa o
+`recording.wav` de um ditado em curso e avisa, com os nomes, o que não conseguiu
+apagar. Apaga só o que a pergunta mostrou (conserto de 2026-12-22, auditoria 3,
+D1): se a lista mudou atrás do aviso, comparada inteira e não pela contagem, o
+"Delete" traz a pergunta de volta dizendo que o histórico mudou
+(`MenuLayout.confirmClear`).
+**Context:** Decidido pela pessoa que usa o app: em 2026-12-21, "a bolinha
+mostra que falhou, e o áudio fica no Mac até virar texto"; em 2026-08-29, que
+"Clear History" apaga o que ela falou. Até aqui o ditado que falhava sumia, e o
+começo do ditado seguinte esvaziava o `last.wav` do anterior. A opção de apagar
+só aparecia com duas transcrições ou mais, então um áudio guardado sozinho não
+tinha saída. Repetir a transcrição pelo menu é a parte 3b.
+**Discarded alternatives:** Teto de arquivos ou prazo em `pending/` (apagar é da
+pessoa, e um teto apagaria em silêncio justamente o áudio que ela quer de
+volta). Repetir sozinho na abertura (um áudio que derruba o app o derrubaria a
+cada abertura). Guardar também o que voltou vazio em `pending/` (vazio não é
+falha da transcrição; vira `last.wav` como o que deu certo, e a falha de dois
+segundos já avisa quando passa de um segundo).
+
 ### 2026-12-21: Sem modelo, a tecla avisa em vez de gravar
 **Decision:** Com as duas permissões certas e o modelo em `.notLoaded`, a tecla
 não grava (`DictationAttempt.showModelWarning`): ícone cortado, linha
@@ -14,7 +45,7 @@ que nomeia o script quando há um) e manda sair do NeverType e abrir de novo
 depois de resolver. A bolinha não muda, como na recusa por permissão, e uma
 falha à mostra continua à mostra. `.loading` e `.noMetal` gravam como antes.
 **Context:** Aprovado pela pessoa que usa o app em 2026-12-21, na lista de
-comportamentos da parte 2b de never-type-nucleo. O modelo só carrega na
+comportamentos do app. O modelo só carrega na
 abertura (`TranscriptionService.transcribe` falha sem tentar de novo), então
 gravar sem ele gastava o ditado inteiro e só falhava depois de a pessoa falar.
 **Discarded alternatives:** Aviso na frente da permissão que falta (a saída
