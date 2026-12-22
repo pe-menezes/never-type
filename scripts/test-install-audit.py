@@ -586,5 +586,47 @@ head -c 921600 /dev/zero >> "$vad"''' % version)
         self.assertIn('returned error: 403', out)
 
 
+class CopyGuardShapesTests(base.ScriptCase):
+    """A script that would reach the real app is refused, in the shapes edits write.
+
+    Every case is only copied, never run: the stubs on the PATH do not stop a
+    full-path call or a PATH the script sets for itself.
+    """
+
+    def write_source(self, body):
+        source = self.root / 'source'
+        source.mkdir(exist_ok=True)
+        (source / 'edited.sh').write_text('#!/bin/bash\nset -euo pipefail\n' + body + '\n')
+        return source
+
+    def assert_refused(self, cases):
+        for name, body in cases.items():
+            with self.subTest(shape=name):
+                source = self.write_source(body)
+                with self.assertRaises(AssertionError):
+                    self.copy('edited.sh', source=source)
+                self.assertFalse((self.repo / 'scripts/edited.sh').exists())
+
+    def test_a_full_path_call_inside_a_condition_or_a_group_is_refused(self):
+        # install.sh asks pgrep, then quits with pkill and waits: the same steps
+        # written with pkill's own exit status, by full path, are these.
+        self.assert_refused({
+            'if': 'if /usr/bin/pkill -x NeverType; then sleep 1; fi',
+            'if !': 'if ! /usr/bin/pkill -x NeverType; then echo "nothing to quit"; fi',
+            'elif': 'if false; then :; elif /usr/bin/pkill -x NeverType; then :; fi',
+            'while': 'while /usr/bin/pgrep -x NeverType >/dev/null; do /bin/sleep 0.2; done',
+            'until': 'until ! /usr/bin/pgrep -x NeverType >/dev/null; do /bin/sleep 0.2; done',
+            'group': 'pgrep -x NeverType >/dev/null && { /usr/bin/pkill -x NeverType; sleep 1; }',
+        })
+
+    def test_a_script_that_sets_the_system_path_is_refused(self):
+        # The system PATH is what these scripts are meant to run under, and a
+        # script that sets it for itself finds the real pkill, open and security.
+        self.assert_refused({
+            'assignment': 'PATH=/usr/bin:/bin:/usr/sbin:/sbin\npkill -x NeverType || true',
+            'export': 'export PATH="/usr/bin:/bin:/usr/sbin:/sbin"\npkill -x NeverType || true',
+        })
+
+
 if __name__ == '__main__':
     unittest.main()
