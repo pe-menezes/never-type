@@ -19,7 +19,12 @@ duas saídas escritas: quem administra o Mac atualiza, ou apaga a cópia de
 `verify-install.sh` confere o app onde ele está (`/Applications` primeiro),
 avisa com duas cópias e diz qual conferiu, e sem app nenhum cita os dois
 lugares e o comando. O app nunca muda de pasta sozinho e nenhum script apaga a
-segunda cópia. O `install.yml` passou a provar os dois caminhos que nenhuma
+segunda cópia. A troca nunca deixa a pessoa sem app: o `install.sh` copia o
+novo para uma pasta escondida ao lado do instalado e confere a assinatura ali
+antes de encerrar o que roda, e troca por duas renomeações dentro da pasta do
+app, que valem até para um app que este usuário não apaga; o anterior volta ao
+lugar se o novo não entra ou se a rodada é cortada, e só se apaga com o novo
+no lugar. O `install.yml` passou a provar os dois caminhos que nenhuma
 máquina tinha rodado: no macos-26, `/Applications` sem escrita
 (`sudo chmod g-w`), instalação em `~/Applications` e segunda rodada no mesmo
 lugar; no macos-15, um clone do primeiro pai instala em `/Applications` e o

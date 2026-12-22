@@ -144,3 +144,10 @@ trap 'security lock-keychain "$KEYCHAIN" 2>/dev/null || true' EXIT
   do cmake falhou" sem nenhuma causa. Grave em log e cite-o no `fail`.
 - **`find ... ! -name 'algo.a'` para escolher artefatos.** Exclusão por nome é
   frágil: qualquer arquivo novo do upstream entra em silêncio. Liste o que quer.
+- **`rm -rf` do que a pessoa tem antes do `cp` do novo.** O `install.sh`
+  encerrava o app, apagava o instalado e só então copiava: com o disco cheio
+  ou a pasta sem escrita, sobrava nada, ou um `NeverType.app` vazio. A troca
+  prepara o novo ao lado, dentro da mesma pasta, e confere antes de parar ou
+  apagar qualquer coisa; depois renomeia, e o `trap` de `EXIT` devolve o
+  anterior ao lugar em toda saída antes do fim. Renomear dentro da mesma pasta
+  vale até para um app que este usuário não apaga, e mover para outra pasta não.

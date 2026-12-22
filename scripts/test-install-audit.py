@@ -7,11 +7,12 @@ HOME, the pinned address, sha256 and /Applications swapped in the copy, the
 system PATH plus stubs, and a server on 127.0.0.1. Nothing here downloads from
 the internet.
 
-What these cover: a run cut short (Ctrl-C, a closed terminal, a kill), two runs
-at once, a model folder and a cmake cache the person cannot write in, the first
-install on a machine, a build that gets past whisper.cpp, paths with spaces,
-accents, `&` and quotes, and an update driven by scripts/update.sh, which calls
-build-app.sh, install.sh and verify-install.sh after its pull.
+What these cover: a run cut short (Ctrl-C, a closed terminal, a kill), in a
+download or between the two renames that swap the app, two runs at once, a
+model folder and a cmake cache the person cannot write in, the first install on
+a machine, a build that gets past whisper.cpp, paths with spaces, accents, `&`,
+quotes, `$` and a backtick, and an update driven by scripts/update.sh, which
+calls build-app.sh, install.sh and verify-install.sh after its pull.
 """
 import hashlib
 import importlib.util
@@ -30,6 +31,13 @@ SCRIPTS = Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location('install_scripts', SCRIPTS / 'test-install-scripts.py')
 base = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(base)
+
+# A shell without job control starts a background command with SIGINT ignored,
+# exec keeps it ignored, and a bash script cannot trap a signal ignored when it
+# started: the Ctrl-C cases would then never reach the scripts. Python's own
+# handler goes back in, and exec resets a handled signal to the default.
+if signal.getsignal(signal.SIGINT) == signal.SIG_IGN:
+    signal.signal(signal.SIGINT, signal.default_int_handler)
 
 BASH = base.BASH
 MODEL_NAME = base.MODEL_NAME
@@ -126,6 +134,7 @@ class AuditCase(base.ScriptCase):
             os.killpg(proc.pid, signal.SIGKILL)
             out, _ = proc.communicate()
             self.fail('the script did not end after the signal:\n' + out)
+        self.assert_stayed_inside()
         return proc.returncode, base.re.sub(r'\x1b\[[0-9;]*m', '', out)
 
     def wait_for_partial(self, folder, prefix, proc):
@@ -500,6 +509,100 @@ echo new > "$root/build/NeverType.app/Contents/marker"''')
         self.assertEqual(code, 0, out)
         self.assertEqual(self.dest.read_bytes(), FIXTURE)
         self.assertEqual(self.installed_marker(), 'new\n')
+
+
+class HomeWithShellCharactersTests(AuditCase):
+    """A HOME with a space, an accent, `&`, both quotes, `$USER` and a
+    backtick, on a Mac whose /Applications is not writable: install.sh puts the
+    app in that HOME's ~/Applications, opens it and names it in the
+    permissions text exactly as it is written, with nothing in the name run or
+    expanded, and verify-install.sh checks the same path. The guard in front of
+    rm, cp, mkdir and mv fails the test if any of them is given a path the
+    shell split or expanded out of the test's folder."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = self.root / 'home dir' / 'Jo$USER ão `id` & "dq" \'sq\''
+        self.home.mkdir(parents=True)
+        self.env['HOME'] = str(self.home)
+        self.user_apps = self.home / 'Applications'
+        self.model_dir = self.home / 'Library/Application Support/NeverType/models'
+        self.dest = self.model_dir / MODEL_NAME
+        # The app comes up when it is opened, so verify-install.sh sees it.
+        base.write_executable(self.stubs / 'open',
+                              'printf "%s\\n" "open $*" >> "$STUB_LOG"\n: > "$STUB_STATE/running"')
+        self.copy_with_applications('install.sh')
+        self.copy_with_applications('verify-install.sh')
+        base.write_executable(self.repo / 'scripts/build-app.sh', '''
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+mkdir -p "$root/build/NeverType.app/Contents/Resources"
+echo new > "$root/build/NeverType.app/Contents/marker"
+{ printf 'lmgg'; head -c 921600 /dev/zero; } > "$root/build/NeverType.app/Contents/Resources/ggml-silero-v6.2.0.bin"''')
+        self.copy_fetch_model(base.refused_url())
+        base.sparse_model(self.dest)
+        self.read_only(self.apps)
+        (self.state / 'running').write_text('')
+
+    def test_install_and_verify_use_a_home_with_shell_characters_as_it_is(self):
+        app = '%s/NeverType.app' % self.user_apps
+        code, out = self.run_script('install.sh')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.marker(self.user_apps), 'new')
+        self.assertEqual(self.leftovers(self.user_apps), ['NeverType.app'])
+        self.assertEqual(self.leftovers(self.apps), [])
+        self.assertEqual(self.stub_calls('open'), ['open %s' % app])
+        self.assertIn('click + and choose %s.' % app, out)
+        self.assertNotIn('uid=', out, 'a backtick in HOME ran')
+        said = [line for line in out.splitlines() if 'needs no administrator' in line]
+        self.assertEqual(len(said), 1, out)
+        self.assertIn(str(self.user_apps), said[0])
+
+        code, out = self.run_script('verify-install.sh')
+        self.assertEqual(code, 0, out)
+        self.assertIn('installed at %s' % app, out)
+        self.assertEqual(self.stub_calls('codesign')[-1], 'codesign --verify --strict %s' % app)
+
+
+class InstallCutBetweenTheRenamesTests(AuditCase):
+    """scripts/install.sh cut short after the installed app moved aside and
+    before the new one went in: the previous app goes back to its place, and
+    nothing hidden stays beside it."""
+
+    def setUp(self):
+        super().setUp()
+        self.copy_with_applications('install.sh')
+        self.stub_build_app()
+        self.copy_fetch_model(base.refused_url())
+        base.sparse_model(self.dest)
+
+    def cut_between_the_renames(self, folder):
+        app = folder / 'NeverType.app'
+        for name, sig in INTERRUPTIONS.items():
+            with self.subTest(interruption=name):
+                if app.exists():
+                    shutil.rmtree(app)
+                self.bundle(folder)
+                before = base.snapshot(app)
+                self.log.write_text('')
+                (self.state / 'running').write_text('')
+                # The rename of the new app into place sends the signal to the
+                # whole run, as Ctrl-C, a closed terminal or a kill would.
+                self.make_fail('mv', base.STAGED_APP, sig.name[len('SIG'):])
+                proc = self.spawn('install.sh')
+                code, out = self.finish(proc)
+                self.assertNotEqual(code, 0, out)
+                self.assertIn('made to fail: mv', self.log.read_text(), 'the run never reached the rename')
+                self.assertTrue(self.stub_calls('pkill'), out)
+                self.assertEqual(base.snapshot(app), before, 'the previous app is not whole in its place:\n' + out)
+                self.assertEqual(self.leftovers(folder), ['NeverType.app'], 'a hidden folder stayed:\n' + out)
+                self.assertEqual(self.stub_calls('open'), [])
+
+    def test_a_cut_between_the_renames_puts_the_previous_app_back_in_applications(self):
+        self.cut_between_the_renames(self.apps)
+
+    def test_a_cut_between_the_renames_puts_the_previous_app_back_in_home_applications(self):
+        self.read_only(self.apps)
+        self.cut_between_the_renames(self.user_apps)
 
 
 class UpdateAuditTests(AuditCase):

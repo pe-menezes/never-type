@@ -8,15 +8,16 @@ temporary too, so ~/Applications already is). Before running,
 it checks that every swap happened and that the commands that would reach the
 real app, the signing keychain or this machine's identity (pgrep, pkill, open,
 codesign, security, defaults, ioreg) resolve to stubs, as does mktemp, so that
-every temporary lands where the test looks. A script may name those only by
-their bare name and may not change what the bare name finds, since the PATH
-would not catch it otherwise: outside a comment line, a full path to one of
-them anywhere (except the argument `-T /usr/bin/codesign`), an assignment to
-PATH, `command -p`, `env -i`, a login shell, killall, launchctl or osascript
-gets the script refused before it is copied. The scripts run under /bin/bash
-with only the system folders on the PATH, which is what a Mac with the Command
-Line Tools and nothing else has: /bin/bash there is 3.2, where an empty array
-under `set -u` aborts.
+every temporary lands where the test looks. rm, cp, mkdir and mv go through a
+guard that refuses any path outside the test's folder, and the test fails
+naming it. A script may name any of these only by its bare name and may not
+change what the bare name finds, since the PATH would not catch it otherwise:
+outside a comment line, a full path to one of them anywhere (except the argument
+`-T /usr/bin/codesign`), an assignment to PATH, `command -p`, `env -i`, a login
+shell, killall, launchctl or osascript gets the script refused before it is
+copied. The scripts run under /bin/bash with only the system folders on the
+PATH, which is what a Mac with the Command Line Tools and nothing else has:
+/bin/bash there is 3.2, where an empty array under `set -u` aborts.
 """
 import hashlib
 import http.server
@@ -44,15 +45,21 @@ PINNED_CMAKE_URL = ('https://github.com/Kitware/CMake/releases/download/v4.5.2/'
                     'cmake-4.5.2-macos-universal.tar.gz')
 PINNED_CMAKE_SHA256 = '55d0cc30ab949dfa074a84cce5b90b45554ed035e032cd6470bc8dae09e86778'
 STUBBED = ('pgrep', 'pkill', 'open', 'codesign', 'security', 'defaults', 'ioreg', 'mktemp')
+# The commands that delete, copy, create or move. Each goes through a guard
+# that refuses a path outside the test's folder before running the real one,
+# so a script that finds the person's folder by something other than HOME
+# still cannot touch the real app.
+GUARDED = ('rm', 'cp', 'mkdir', 'mv')
 LOCATION_LIBRARY = 'app-location.sh'
-# A script under test names a stubbed command by its bare name only, and does
-# not change what the bare name finds. Telling a call from an argument by the
-# shell's grammar leaves gaps (`if`, `!`, `{ }`, `case`, a variable), so a full
-# path to a stubbed command is refused anywhere outside a comment line. The one
+# A script under test names a stubbed or guarded command by its bare name only,
+# and does not change what the bare name finds. Telling a call from an argument
+# by the shell's grammar leaves gaps (`if`, `!`, `{ }`, `case`, a variable), so a
+# full path to one of them is refused anywhere outside a comment line. The one
 # exception is the exact argument `-T /usr/bin/codesign` of `security import` in
 # build-app.sh, which names the program allowed to use the key and runs nothing.
 ALLOWED_ARGUMENT = '-T /usr/bin/codesign'
-FULL_PATH = re.compile(r'(?<![\w$}.~-])/(?:[^\s"\'`;&|()<>{}]*/)?(%s)(?![\w.-])' % '|'.join(STUBBED))
+FULL_PATH = re.compile(r'(?<![\w$}.~-])/(?:[^\s"\'`;&|()<>{}]*/)?(%s)(?![\w.-])'
+                       % '|'.join(STUBBED + GUARDED))
 # What makes the bare name find the system's command: a PATH set by the script,
 # `command -p`, `env -i` and a login shell, which reads the profile's PATH.
 LEAVES_THE_STUBS = re.compile(
@@ -63,6 +70,47 @@ LEAVES_THE_STUBS = re.compile(
     r'|(?<![\w.-])(?:bash|zsh|sh)(?:\s+-[A-Za-z]+)*\s+(?:-[A-Za-z]*l[A-Za-z]*|--login)\b')
 # What reaches the app with no stub in the way.
 NEVER_CALLED = re.compile(r'\b(killall|launchctl|osascript)\b')
+# The guard in front of rm, cp, mkdir and mv. A path outside TEST_ROOT, given
+# whole or relative to the current folder, is written to the log as
+# `outside <command> <path>` and refused; ScriptCase fails the test on that
+# line. A test can make a call fail on purpose: STUB_STATE/<command>.rule holds
+# a glob for the first argument that is not an option, the source of a cp or a
+# mv, and on the second line `fail`, or a signal sent to the whole process
+# group, which only a script started in a session of its own may use.
+GUARD = '''name="$(basename "$0")"
+for arg in "$@"; do
+  case "$arg" in
+    -*) continue ;;
+    /*) path="$arg" ;;
+    *) path="$PWD/$arg" ;;
+  esac
+  case "$path" in
+    "$TEST_ROOT"/*) ;;
+    *)
+      printf "outside %s %s\\n" "$name" "$path" >> "$STUB_LOG"
+      echo "test guard: $name refused $path, outside the test folder" >&2
+      exit 97 ;;
+  esac
+done
+rule="$STUB_STATE/$name.rule"
+if [ -f "$rule" ]; then
+  { IFS= read -r pattern; IFS= read -r action; } < "$rule"
+  for arg in "$@"; do
+    case "$arg" in -*) continue ;; esac
+    case "$arg" in
+      $pattern)
+        printf "made to fail: %s %s\\n" "$name" "$arg" >> "$STUB_LOG"
+        if [ "$action" = fail ]; then
+          echo "$name: $arg: Input/output error" >&2
+          exit 1
+        fi
+        kill -s "$action" 0
+        exit 1 ;;
+    esac
+    break
+  done
+fi
+exec /bin/"$name" "$@"'''
 
 
 def reaches_the_system(text):
@@ -278,6 +326,9 @@ if [ "$#" -eq 1 ] && [ "$1" = -d ]; then
   exec /usr/bin/mktemp -d "${TMPDIR%/}/tmp.XXXXXXXXXX"
 fi
 exec /usr/bin/mktemp "$@"''')
+        for name in GUARDED:
+            write_executable(self.stubs / name, GUARD)
+        self.addCleanup(self.assert_stayed_inside)
         self.env = {
             'HOME': str(self.home),
             'TMPDIR': str(self.tmpdir) + '/',
@@ -345,15 +396,28 @@ echo new > "$root/build/NeverType.app/Contents/marker"''')
 
     def check_stubs(self):
         resolved = subprocess.run(
-            [BASH, '-c', 'for c in "$@"; do command -v "$c"; done', 'probe', *STUBBED],
+            [BASH, '-c', 'for c in "$@"; do command -v "$c"; done', 'probe', *STUBBED, *GUARDED],
             env=self.env, capture_output=True, text=True).stdout.split()
-        self.assertEqual(resolved, [str(self.stubs / c) for c in STUBBED],
+        self.assertEqual(resolved, [str(self.stubs / c) for c in STUBBED + GUARDED],
                          'a command would reach the real system')
+
+    def assert_stayed_inside(self):
+        """No rm, cp, mkdir or mv was given a path outside the test's folder."""
+        outside = [line for line in self.log.read_text().splitlines() if line.startswith('outside ')]
+        self.assertEqual(outside, [], 'a command was refused a path outside %s' % self.root)
+
+    def make_fail(self, command, pattern, action='fail'):
+        """The guarded command fails, or sends `action` as a signal to its
+        process group, when its first argument that is not an option matches
+        the glob `pattern`."""
+        self.assertIn(command, GUARDED)
+        (self.state / ('%s.rule' % command)).write_text('%s\n%s\n' % (pattern, action))
 
     def run_script(self, name, *args):
         self.check_stubs()
         result = subprocess.run([BASH, str(self.repo / 'scripts' / name), *args], env=self.env,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.assert_stayed_inside()
         return result.returncode, re.sub(r'\x1b\[[0-9;]*m', '', result.stdout)
 
     def stub_calls(self, command):
@@ -742,6 +806,8 @@ class CopyGuardTests(ScriptCase):
             'defaults': '/usr/bin/defaults read com.nevertype.app',
             'mktemp': 'tmp="$(/usr/bin/mktemp -d)"',
             'codesign': '/usr/bin/codesign --verify x.app',
+            'rm': 'rm_target=x; /bin/rm -rf "$rm_target"',
+            'mv after &&': 'true && /bin/mv a b',
             # install.sh asks pgrep, then quits with pkill and waits: the same
             # steps written with pkill's own exit status, by full path.
             'if': 'if /usr/bin/pkill -x NeverType; then sleep 1; fi',
@@ -816,6 +882,52 @@ class CopyGuardTests(ScriptCase):
         self.assertGreater(pid, 99999)
         with self.assertRaises(ProcessLookupError):
             os.kill(pid, 0)
+
+
+class PathGuardTests(ScriptCase):
+    """rm, cp, mkdir and mv refuse a path outside the test's folder, and the
+    test that ran the script fails naming it."""
+
+    def setUp(self):
+        super().setUp()
+        # A folder outside the test's own, standing in for the person's real
+        # ~/Applications that a script reached by some other way than HOME.
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        self.outside = Path(outside.name).resolve()
+        (self.outside / 'NeverType.app').mkdir()
+
+    def test_a_path_outside_the_test_folder_is_refused_and_named(self):
+        cases = {
+            'rm': 'rm -rf "%s/NeverType.app"',
+            'cp': 'cp -R "$HOME" "%s/copy"',
+            'mkdir': 'mkdir -p "%s/made"',
+            'mv': 'mv "%s/NeverType.app" "$HOME/moved"',
+        }
+        for command, line in cases.items():
+            with self.subTest(command=command):
+                self.log.write_text('')
+                write_executable(self.repo / 'scripts/edited.sh', line % self.outside)
+                with self.assertRaises(AssertionError) as caught:
+                    self.run_script('edited.sh')
+                self.assertIn('outside %s %s/' % (command, self.outside), str(caught.exception))
+                self.assertEqual(self.leftovers(self.outside), ['NeverType.app'])
+                self.log.write_text('')
+
+    def test_a_relative_path_counts_from_the_current_folder(self):
+        write_executable(self.repo / 'scripts/edited.sh', 'cd "%s"\nrm -rf NeverType.app' % self.outside)
+        with self.assertRaises(AssertionError) as caught:
+            self.run_script('edited.sh')
+        self.assertIn('outside rm %s/NeverType.app' % self.outside, str(caught.exception))
+        self.assertEqual(self.leftovers(self.outside), ['NeverType.app'])
+        self.log.write_text('')
+
+    def test_a_path_inside_the_test_folder_runs_the_real_command(self):
+        write_executable(self.repo / 'scripts/edited.sh',
+                         'mkdir -p "$HOME/a"\ncp -R "$HOME/a" "$HOME/b"\nmv "$HOME/b" "$HOME/c"\nrm -rf "$HOME/a"')
+        code, out = self.run_script('edited.sh')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.leftovers(self.home), ['c'])
 
 
 def absolute_bundle_paths(out):
@@ -995,6 +1107,284 @@ class InstallLocationTests(ScriptCase):
         self.assertEqual(self.marker(self.user_apps), 'new')
         self.assertEqual(self.leftovers(self.apps), [])
         self.assertNotIn('needs no administrator', out)
+
+
+# Where install.sh prepares the new app: a hidden folder beside the installed
+# one, made by mktemp -d.
+STAGED = '*/.NeverType-install.*'
+STAGED_APP = STAGED + '/NeverType.app'
+
+
+def snapshot(app):
+    """Every path and every byte of an app, or where a link points."""
+    if app.is_symlink():
+        return ('link', os.readlink(app))
+    return sorted((str(p.relative_to(app)), p.read_bytes() if p.is_file() else None)
+                  for p in app.rglob('*'))
+
+
+def per_place(cls):
+    """One test per place of the app for every `check_<name>(self, where)`:
+    `system` is a writable /Applications, `user` is ~/Applications with
+    /Applications not writable."""
+    for name in [n for n in vars(cls) if n.startswith('check_')]:
+        for where in ('system', 'user'):
+            def test(self, check=getattr(cls, name), where=where):
+                check(self, where)
+            test.__name__ = 'test_%s_in_%s' % (name[len('check_'):], where)
+            test.__doc__ = getattr(cls, name).__doc__
+            setattr(cls, test.__name__, test)
+    return cls
+
+
+@per_place
+class InstallSwapTests(ScriptCase):
+    """scripts/install.sh: the new app is copied and its signature checked
+    beside the installed one before the running app is quit, and the swap is
+    two renames that leave the previous app in its place whenever the new one
+    does not get there."""
+
+    def setUp(self):
+        super().setUp()
+        self.copy_with_applications('install.sh')
+        self.stub_build_app()
+        self.copy_fetch_model(refused_url())
+        sparse_model(self.dest)
+        (self.state / 'running').write_text('')
+
+    def folder(self, where):
+        return self.apps if where == 'system' else self.user_apps
+
+    def installed(self, where):
+        """The installed app, in the place `where` decides, with the running
+        app's state file in place."""
+        if where == 'user':
+            self.read_only(self.apps)
+        return self.bundle(self.folder(where))
+
+    def writable_again(self, folder):
+        """Gives write permission back to every folder under `folder`, so a
+        bundle locked by a test, wherever it was moved, can be cleaned up."""
+        def restore():
+            if not folder.exists():
+                return
+            for path in [folder, *folder.rglob('*')]:
+                if path.is_dir() and not path.is_symlink():
+                    path.chmod(0o755)
+        self.addCleanup(restore)
+
+    def assert_nothing_replaced_and_still_running(self, code, out, where, before):
+        self.assertNotEqual(code, 0, out)
+        self.assertEqual(self.stub_calls('pkill'), [], 'the running app was quit')
+        self.assertTrue((self.state / 'running').exists())
+        self.assertEqual(self.stub_calls('open'), [])
+        app = self.folder(where) / 'NeverType.app'
+        if before is None:
+            self.assertFalse(app.exists() or app.is_symlink(), 'an app appeared at %s' % app)
+            self.assertEqual(self.leftovers(self.folder(where)), [], 'a hidden folder stayed')
+        else:
+            self.assertEqual(snapshot(app), before, 'the installed app changed')
+            self.assertEqual(self.leftovers(self.folder(where)), ['NeverType.app'], 'a hidden folder stayed')
+        tail = last_error(out)
+        self.assertIn('Nothing was replaced', tail)
+        self.assertIn(str(self.folder(where)), tail)
+        return tail
+
+    def assert_previous_back_and_stopped(self, code, out, where, before):
+        self.assertNotEqual(code, 0, out)
+        self.assertTrue(self.stub_calls('pkill'), out)
+        self.assertFalse((self.state / 'running').exists())
+        app = self.folder(where) / 'NeverType.app'
+        self.assertEqual(snapshot(app), before, 'the previous app is not whole in its place')
+        self.assertEqual(self.leftovers(self.folder(where)), ['NeverType.app'], 'a hidden folder stayed')
+        self.assertEqual(self.stub_calls('open'), [])
+        tail = last_error(out)
+        self.assertIn('is not running', tail)
+        self.assertIn('bash scripts/install.sh', tail)
+        return tail
+
+    def check_a_copy_that_fails_replaces_nothing_and_keeps_the_app_running(self, where):
+        """The copy beside the installed app fails, as on a full disk."""
+        app = self.installed(where)
+        before = snapshot(app)
+        self.make_fail('cp', '*/build/NeverType.app')
+        code, out = self.run_script('install.sh')
+        tail = self.assert_nothing_replaced_and_still_running(code, out, where, before)
+        self.assertIn('could not copy the new app into %s' % self.folder(where), tail)
+
+    def check_a_signature_that_does_not_verify_in_the_copy_replaces_nothing(self, where):
+        """codesign refuses the copy beside the installed app."""
+        app = self.installed(where)
+        before = snapshot(app)
+        write_executable(self.stubs / 'codesign', 'printf "%s\\n" "codesign $*" >> "$STUB_LOG"\n'
+                         'case "$*" in *.NeverType-install.*) exit 1 ;; esac')
+        code, out = self.run_script('install.sh')
+        tail = self.assert_nothing_replaced_and_still_running(code, out, where, before)
+        self.assertIn('signature of the new app does not verify', tail)
+
+    def check_a_folder_that_loses_write_with_the_app_inside_replaces_nothing(self, where):
+        """~/Applications without write permission with the app inside, or a
+        /Applications that loses it while the app compiles."""
+        app = self.installed(where)
+        before = snapshot(app)
+        if where == 'user':
+            self.read_only(self.user_apps)
+        else:
+            # The decision saw a writable /Applications; the build takes it away.
+            write_executable(self.repo / 'scripts/build-app.sh', '''
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+mkdir -p "$root/build/NeverType.app/Contents"
+echo new > "$root/build/NeverType.app/Contents/marker"
+chmod 555 "%s"''' % self.apps)
+            self.addCleanup(self.apps.chmod, 0o755)
+        code, out = self.run_script('install.sh')
+        tail = self.assert_nothing_replaced_and_still_running(code, out, where, before)
+        self.assertIn('cannot write in %s' % self.folder(where), tail)
+
+    def check_a_folder_without_write_and_no_app_installs_nothing(self, where):
+        """No app installed, and the folder decided does not accept writing:
+        an existing ~/Applications without it, or a /Applications that loses
+        it while the app compiles. A NeverType running from elsewhere keeps
+        running."""
+        if where == 'user':
+            self.read_only(self.apps)
+            self.user_apps.mkdir()
+            self.read_only(self.user_apps)
+        else:
+            write_executable(self.repo / 'scripts/build-app.sh', '''
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+mkdir -p "$root/build/NeverType.app/Contents"
+echo new > "$root/build/NeverType.app/Contents/marker"
+chmod 555 "%s"''' % self.apps)
+            self.addCleanup(self.apps.chmod, 0o755)
+        code, out = self.run_script('install.sh')
+        tail = self.assert_nothing_replaced_and_still_running(code, out, where, None)
+        self.assertIn('cannot write in %s' % self.folder(where), tail)
+
+    def check_a_new_app_that_does_not_go_in_puts_the_previous_back(self, where):
+        """The rename of the new app into place fails after the running app
+        was quit."""
+        app = self.installed(where)
+        before = snapshot(app)
+        self.make_fail('mv', STAGED_APP)
+        code, out = self.run_script('install.sh')
+        tail = self.assert_previous_back_and_stopped(code, out, where, before)
+        self.assertIn('back at %s' % app, tail)
+
+    def check_a_new_app_that_does_not_go_in_on_a_first_install_leaves_nothing(self, where):
+        """The same rename fails with no app installed before."""
+        if where == 'user':
+            self.read_only(self.apps)
+        app = self.folder(where) / 'NeverType.app'
+        self.make_fail('mv', STAGED_APP)
+        code, out = self.run_script('install.sh')
+        self.assertNotEqual(code, 0, out)
+        self.assertFalse(app.exists() or app.is_symlink())
+        self.assertEqual(self.leftovers(self.folder(where)), [], 'a hidden folder stayed')
+        self.assertEqual(self.stub_calls('open'), [])
+        tail = last_error(out)
+        self.assertIn('nothing is installed at %s' % app, tail)
+        self.assertIn('bash scripts/install.sh', tail)
+
+    def check_a_previous_app_that_cannot_go_back_is_named_where_it_is(self, where):
+        """The new app does not go in, and the rename that puts the previous
+        one back fails too: the error says where the previous app is and
+        how to put it back."""
+        app = self.installed(where)
+        before = snapshot(app)
+        self.make_fail('mv', STAGED)
+        code, out = self.run_script('install.sh')
+        self.assertNotEqual(code, 0, out)
+        self.assertFalse(app.exists() or app.is_symlink())
+        hidden = self.leftovers(self.folder(where))
+        self.assertEqual(len(hidden), 1, hidden)
+        previous = self.folder(where) / hidden[0]
+        self.assertEqual(snapshot(previous), before, 'the previous app is not whole where it was moved')
+        tail = last_error(out)
+        self.assertIn('is at %s' % previous, tail)
+        self.assertIn('mv "%s" "%s"' % (previous, app), tail)
+
+    def check_a_previous_app_that_does_not_move_out_stays_in_its_place(self, where):
+        """The rename of the installed app out of the way fails after the
+        running app was quit."""
+        app = self.installed(where)
+        before = snapshot(app)
+        self.make_fail('mv', str(app))
+        code, out = self.run_script('install.sh')
+        tail = self.assert_previous_back_and_stopped(code, out, where, before)
+        self.assertIn('still at %s' % app, tail)
+
+    def check_an_app_this_user_cannot_delete_is_replaced_and_its_leftover_named(self, where):
+        """The installed app's own folders do not accept writing, as with an app
+        of another owner, in a folder that does: it moves aside by a rename in
+        that folder and only its deletion fails."""
+        app = self.installed(where)
+        self.writable_again(self.folder(where))
+        for path in (app / 'Contents/Resources', app / 'Contents', app):
+            path.chmod(0o555)
+        code, out = self.run_script('install.sh')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.marker(self.folder(where)), 'new')
+        self.assertEqual(self.stub_calls('open'), ['open %s' % app])
+        hidden = [name for name in self.leftovers(self.folder(where)) if name != 'NeverType.app']
+        self.assertEqual(len(hidden), 1, self.leftovers(self.folder(where)))
+        self.assertTrue(hidden[0].startswith('.NeverType-install.'), hidden)
+        leftover = self.folder(where) / hidden[0]
+        self.assertEqual((leftover / 'Contents/marker').read_text(), 'old\n', 'the leftover is not the previous app')
+        warning = [line for line in out.splitlines() if str(leftover) in line]
+        self.assertTrue(warning, out)
+        self.assertIn('could not be deleted', '\n'.join(warning))
+
+    def check_a_broken_link_in_place_of_the_app_is_replaced(self, where):
+        """A NeverType.app that is a link to nothing, where the app goes."""
+        if where == 'user':
+            self.read_only(self.apps)
+            self.user_apps.mkdir()
+        link = self.folder(where) / 'NeverType.app'
+        link.symlink_to(self.root / 'nothing-here')
+        code, out = self.run_script('install.sh')
+        self.assertEqual(code, 0, out)
+        self.assertFalse(link.is_symlink(), 'the link is still there')
+        self.assertEqual(self.marker(self.folder(where)), 'new')
+        self.assertEqual(self.leftovers(self.folder(where)), ['NeverType.app'], 'a hidden folder stayed')
+        self.assertEqual(self.stub_calls('open'), ['open %s' % link])
+
+    def check_an_open_that_fails_says_the_new_app_is_in_place(self, where):
+        """open fails once the new app is in place."""
+        app = self.installed(where)
+        write_executable(self.stubs / 'open', 'printf "%s\\n" "open $*" >> "$STUB_LOG"\nexit 1')
+        code, out = self.run_script('install.sh')
+        self.assertNotEqual(code, 0, out)
+        self.assertEqual(self.marker(self.folder(where)), 'new')
+        self.assertEqual(self.leftovers(self.folder(where)), ['NeverType.app'], 'a hidden folder stayed')
+        tail = last_error(out)
+        self.assertIn('installed at %s' % app, tail)
+        self.assertIn('did not open', tail)
+
+    def check_the_copy_and_its_signature_come_before_the_quit_and_nothing_hidden_stays(self, where):
+        """The plain run: copied and checked beside, then quit, then swapped."""
+        app = self.installed(where)
+        folder = self.folder(where)
+        # The quit records what was already prepared beside the installed app.
+        write_executable(self.stubs / 'pkill', '''printf "%%s\\n" "pkill $*" >> "$STUB_LOG"
+for staged in "%s"/.NeverType-install.*/NeverType.app; do
+  [ -f "$staged/Contents/marker" ] && echo "staged $(cat "$staged/Contents/marker")" >> "$STUB_LOG"
+done
+rm -f "$STUB_STATE/running"''' % folder)
+        code, out = self.run_script('install.sh')
+        self.assertEqual(code, 0, out)
+        lines = self.log.read_text().splitlines()
+        signature = [i for i, line in enumerate(lines)
+                     if line.startswith('codesign ') and '/.NeverType-install.' in line]
+        quit = [i for i, line in enumerate(lines) if line.startswith('pkill ')]
+        self.assertEqual(len(signature), 1, lines)
+        self.assertEqual(len(quit), 1, lines)
+        self.assertLess(signature[0], quit[0], 'the signature was checked after the quit')
+        self.assertEqual(lines[quit[0] + 1], 'staged new', 'the new app was not copied before the quit')
+        self.assertEqual(len(self.stub_calls('codesign')), 1, 'the signature was checked again after the swap')
+        self.assertEqual(self.marker(folder), 'new')
+        self.assertEqual(self.leftovers(folder), ['NeverType.app'], 'a hidden folder stayed')
+        self.assertEqual(self.stub_calls('open'), ['open %s' % app])
 
 
 class VerifyLocationTests(ScriptCase):

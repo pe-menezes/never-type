@@ -7,9 +7,12 @@
 # place is what makes the Accessibility permission survive. Moving the app
 # afterwards breaks the grant and macOS asks again.
 #
-# The order is the point: checks, compile, model, quit the running app, swap,
-# open. Everything that can fail on the network or on the compiler happens while
-# the installed app is still the old one and still running.
+# The order is the point: checks, compile, model, copy the new app beside the
+# installed one and check its signature, quit the running app, swap, open.
+# Everything that can fail on the network, on the compiler or on the disk
+# happens while the installed app is still the old one and still running, and
+# the swap is two renames that put the previous app back if the new one does
+# not get there.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -91,6 +94,66 @@ fi
 # --- the app ------------------------------------------------------------------
 
 info "Installing into $DEST"
+
+# The new app is copied beside the installed one, into a hidden folder inside
+# APP_FOLDER, and its signature is checked there, all before the running app is
+# quit. Until 2026-12-22 the order was quit, delete, copy: a copy that failed (a
+# full disk, a folder without write permission) left no app at all, or an
+# empty NeverType.app, and the output ended on the raw line of the command.
+#
+# Then two renames inside APP_FOLDER: whatever is at $DEST, folder or link,
+# moves aside under a hidden name, and the new app takes its place. A rename
+# inside one folder only needs write permission on that folder, so it works for
+# an app this user cannot delete; moving such an app into another folder fails
+# with "Permission denied" (measured 2026-12-22). A rename changes no bytes,
+# so the signature checked in the copy is the one in place.
+STAGE=""
+PREVIOUS=""
+
+# The previous app goes back to $DEST when nothing is there: the new app did
+# not go in, or the run was cut between the two renames. It reads the disk and
+# not a flag, because a signal can land between a rename and the line after it.
+put_back() {
+  if [ -n "$PREVIOUS" ] && { [ -e "$PREVIOUS" ] || [ -L "$PREVIOUS" ]; } \
+      && [ ! -e "$DEST" ] && [ ! -L "$DEST" ]; then
+    mv "$PREVIOUS" "$DEST"
+  fi
+}
+
+# On every way out, a failure, Ctrl-C, a closed terminal or a kill, and once
+# after the swap: the previous app goes back, or is deleted once the new one is
+# in place, and the hidden folder goes. Only a previous app this user cannot
+# delete stays, and the warning says where.
+finish_swap() {
+  put_back || true
+  if [ -n "$PREVIOUS" ] && { [ -e "$PREVIOUS" ] || [ -L "$PREVIOUS" ]; } \
+      && { [ -e "$DEST" ] || [ -L "$DEST" ]; }; then
+    rm -rf "$PREVIOUS" \
+      || warn "the previous NeverType could not be deleted, and is left at $PREVIOUS. Delete it when you can, or ask someone who administers this Mac."
+  fi
+  if [ -n "$STAGE" ]; then
+    rm -rf "$STAGE" || true
+  fi
+  PREVIOUS=""
+  STAGE=""
+}
+trap finish_swap EXIT
+
+nothing_replaced="Nothing was replaced: the app that was installed, running or not, is as it was."
+mkdir -p "$APP_FOLDER" && STAGE="$(mktemp -d "$APP_FOLDER/.NeverType-install.XXXXXXXXXX")" \
+  || fail "cannot write in $APP_FOLDER, so the new app could not be prepared there.
+      $nothing_replaced
+      Once this user can write in $APP_FOLDER, run again: bash scripts/install.sh"
+cp -R "$SOURCE" "$STAGE/$APP_BUNDLE" \
+  || fail "could not copy the new app into $APP_FOLDER; the reason is in the line above, and a full disk is the usual one.
+      $nothing_replaced
+      Once that is solved, run again: bash scripts/install.sh"
+codesign --verify --deep --strict "$STAGE/$APP_BUNDLE" \
+  || fail "the signature of the new app does not verify, in its copy in $APP_FOLDER.
+      $nothing_replaced
+      Run again, which builds and signs it again: bash scripts/install.sh"
+ok "the new app is ready and its signature verifies"
+
 # `pkill`, not `osascript quit`.
 #
 # Sending an Apple event to a new app requires TCC Automation authorization, and
@@ -108,11 +171,30 @@ if pgrep -x NeverType >/dev/null; then
   done
   pgrep -x NeverType >/dev/null && fail "NeverType did not quit. Quit it from the menu bar menu and run again."
 fi
-mkdir -p "$APP_FOLDER"
-rm -rf "$DEST"
-cp -R "$SOURCE" "$DEST"
-codesign --verify --deep --strict "$DEST" || fail "the signature does not verify at $DEST."
-ok "installed and verified"
+if [ -e "$DEST" ] || [ -L "$DEST" ]; then
+  # Set before the rename, so that a signal right after it still finds the
+  # previous app.
+  PREVIOUS="$STAGE.previous"
+  mv "$DEST" "$PREVIOUS" \
+    || fail "could not move the installed NeverType aside, so it is still at $DEST, as it was, and it is not running.
+      Open it with: open \"$DEST\"
+      Or run again: bash scripts/install.sh"
+fi
+if ! mv "$STAGE/$APP_BUNDLE" "$DEST"; then
+  if [ -z "$PREVIOUS" ]; then
+    fail "could not move the new app into $DEST, so nothing is installed at $DEST.
+      Run again: bash scripts/install.sh"
+  fi
+  put_back \
+    || fail "could not move the new app into $DEST, nor the previous one back: the previous NeverType is at $PREVIOUS, and nothing is at $DEST.
+      Put it back with: mv \"$PREVIOUS\" \"$DEST\"
+      Then run again: bash scripts/install.sh"
+  fail "could not move the new app into $DEST. The app that was installed is back at $DEST, and it is not running.
+      Open it with: open \"$DEST\"
+      Or run again: bash scripts/install.sh"
+fi
+finish_swap
+ok "installed"
 
 # The build/ copy is a build artifact and stays there. Opening it by mistake
 # does not duplicate the app — the second instance yields to the first —, but
@@ -166,5 +248,7 @@ cat <<MSG
 MSG
 
 info "Opening"
-open "$DEST"
+open "$DEST" \
+  || fail "the new NeverType is installed at $DEST, but it did not open.
+      Open it from Finder, or with: open \"$DEST\""
 ok "done"

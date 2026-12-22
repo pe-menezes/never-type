@@ -53,6 +53,10 @@
 #   once: scripts/test-install-scripts.py covers them with temporary folders,
 #   and no runner here starts that way. Neither does an update of an app that
 #   lives in ~/Applications.
+# - The commit under test installed from scratch into /Applications, the path
+#   of every new person with an administrator: macos-26 installs it into
+#   ~/Applications, and macos-15 installs the previous commit into
+#   /Applications and then updates it.
 #
 # A network failure (Hugging Face, GitHub releases, the GitHub API) also turns
 # this red with nothing broken in the installation, so reread a red run before
@@ -308,6 +312,28 @@ jobs:
           export PATH="$SYSTEM_PATH"
           bash scripts/install.sh
 
+      # install.sh is green with a cmake from anywhere, and the step that
+      # proves a clean Mac says there was none: the package in .cache/ is what
+      # proves the download path of scripts/pinned-cmake.sh ran.
+      #
+      # Right after the first install, before any update: the package was
+      # downloaded by the scripts of the commit that just installed, so it is
+      # compared with the pin of that same commit. Read after the update, the
+      # package of the previous commit would meet the pin of the new one, and a
+      # PR that changes only the cmake pin would go red with nothing broken.
+      - name: Prove cmake came from the pinned package
+        run: |
+          cd "$APP_REPO"
+          export PATH="$SYSTEM_PATH"
+          package=".cache/cmake-4.5.2-macos-universal.tar.gz"
+          pinned="$(sed -n 's/^CMAKE_SHA256="\([0-9a-f]*\)"$/\1/p' scripts/pinned-cmake.sh)"
+          got="$(shasum -a 256 "$package" | cut -d' ' -f1)"
+          echo "$package: $got"
+          if [ -z "$pinned" ] || [ "$got" != "$pinned" ]; then
+            echo "::error::the cmake package is not the pinned one: expected $pinned, got $got"
+            exit 1
+          fi
+
       - name: Prove the previous version is the one installed
         if: matrix.scenario == 'update'
         run: |
@@ -346,22 +372,6 @@ jobs:
           rm -f "$HOME/Library/Application Support/NeverType/nevertype.log"
           bash scripts/update.sh
 
-      # install.sh is green with a cmake from anywhere, and the step that
-      # proves a clean Mac says there was none: the package in .cache/ is what
-      # proves the download path of scripts/pinned-cmake.sh ran.
-      - name: Prove cmake came from the pinned package
-        run: |
-          cd "$APP_REPO"
-          export PATH="$SYSTEM_PATH"
-          package=".cache/cmake-4.5.2-macos-universal.tar.gz"
-          pinned="$(sed -n 's/^CMAKE_SHA256="\([0-9a-f]*\)"$/\1/p' scripts/pinned-cmake.sh)"
-          got="$(shasum -a 256 "$package" | cut -d' ' -f1)"
-          echo "$package: $got"
-          if [ -z "$pinned" ] || [ "$got" != "$pinned" ]; then
-            echo "::error::the cmake package is not the pinned one: expected $pinned, got $got"
-            exit 1
-          fi
-
       # The wait passes no judgment: verify-install.sh is what lists everything
       # wrong at once, a missing process included.
       - name: Verify the installation
@@ -376,8 +386,9 @@ jobs:
           done
           bash scripts/verify-install.sh
 
-      # One app, in the folder this job expects, and no copy in the other: a
-      # second copy is the state the scripts warn about and never fix.
+      # One app, in the folder this job expects, no copy in the other and
+      # nothing left of the swap beside it: a second copy is the state the
+      # scripts warn about and never fix.
       - name: Prove the app is where it should be, and only there
         run: |
           export PATH="$SYSTEM_PATH"
@@ -389,8 +400,15 @@ jobs:
             echo "::error::a copy appeared at $OTHER_PATH"
             exit 1
           fi
+          # install.sh prepares the new app in a hidden folder beside the
+          # installed one and removes it on every way out.
+          hidden="$(find "$(dirname "$APP_PATH")" -maxdepth 1 -name '.NeverType-install.*')"
+          if [ -n "$hidden" ]; then
+            echo "::error::a hidden folder of the swap stayed beside the app: $hidden"
+            exit 1
+          fi
           codesign --verify --deep --strict "$APP_PATH"
-          echo "the app is at $APP_PATH, signed, and $OTHER_PATH does not exist"
+          echo "the app is at $APP_PATH, signed, with nothing hidden beside it, and $OTHER_PATH does not exist"
 
       - name: Prove the version in the app is the commit under test
         if: matrix.scenario == 'update'
@@ -494,6 +512,7 @@ jobs:
           - Metal speed: the GPU here is an Apple Paravirtual device.
           - The bench (scripts/setup-bench.sh, with Homebrew and Python), a network that blocks Hugging Face, copying the model from another machine, and macOS 14.
           - An app in /Applications that this user cannot replace, two copies at once, and an update of an app that lives in ~/Applications: scripts/test-install-scripts.py covers them with temporary folders.
+          - The commit under test installed from scratch into /Applications, the path of every new person with an administrator: macos-26 installs it into ~/Applications, and macos-15 installs the previous commit into /Applications and then updates it.
           EOF
           } >> "$GITHUB_STEP_SUMMARY"
           exit 0

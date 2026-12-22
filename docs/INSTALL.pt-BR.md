@@ -91,8 +91,11 @@ bash scripts/install.sh
 ```
 
 Nesta ordem, ele confere o Mac e decide onde o app fica, compila, busca o
-modelo, encerra o NeverType que estiver rodando, instala, verifica a assinatura
-e abre o app.
+modelo, copia o app novo ao lado do instalado e verifica a assinatura ali,
+encerra o NeverType que estiver rodando, põe o novo no lugar e o abre. A troca
+é feita com duas renomeações na pasta do app, e o anterior só é apagado com o
+novo no lugar: se algo falha ou a rodada é cortada, a pessoa fica com o app que
+tinha.
 **Leva alguns minutos na primeira vez**. É normal, não interrompa. Rodado de
 novo, não refaz trabalho pronto.
 
@@ -232,9 +235,6 @@ corte some sozinho cerca de um segundo depois de ligar a Acessibilidade.
 > o NeverType na pasta **Aplicativos**. Se ele também não estiver lá, ele está
 > na pasta Aplicativos dentro da sua pasta pessoal: nessa janela, aperte
 > **⌘⇧H** e abra **Aplicativos**.
-
-O instalador imprime o caminho que usou, em "Installing into …"; diga esse à
-pessoa.
 >
 > Isso é o que deixa o app enviar o comando de colar no cursor. Sem isso, tentar
 > ditar abre um aviso em vez de gravar um áudio que não poderá ser inserido.
@@ -242,6 +242,9 @@ pessoa.
 > Depois de ligar, tente a tecla outra vez. Se o macOS ainda disser que a
 > permissão está ausente, **encerre o NeverType pelo menu da bandeja e abra de
 > novo**.
+
+O instalador imprime o caminho que usou, em "Installing into …"; quando a
+pessoa procurar o app pelo **+**, diga esse a ela.
 
 Não continue sem que a pessoa confirme que fez.
 

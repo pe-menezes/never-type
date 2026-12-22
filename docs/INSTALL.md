@@ -92,9 +92,13 @@ bash scripts/install.sh
 ```
 
 In this order, it checks the Mac and decides where the app goes, compiles, gets
-the model, quits a running NeverType, installs, verifies the signature and opens
-the app. **It takes a few minutes the first time.** That is normal; do not
-interrupt it. Run again, it redoes no finished work.
+the model, copies the new app beside the installed one and verifies its
+signature there, quits a running NeverType, swaps the new app in and opens it.
+The swap is two renames in the app's folder, and the previous app is deleted
+only once the new one is in place: if anything fails or the run is cut short,
+the person still has the app they had. **It takes a few minutes the first
+time.** That is normal; do not interrupt it. Run again, it redoes no finished
+work.
 
 - **Compiling.** `build-app.sh` clones whisper.cpp at a pinned commit, checks
   it, compiles it statically and signs the app. It uses the `cmake` on the
@@ -234,15 +238,15 @@ slash goes away by itself about a second after Accessibility is turned on.
 > NeverType in the **Applications** folder. If it is not there either, it is in
 > the Applications folder inside your home folder: in that window, press
 > **⌘⇧H** and open **Applications**.
-
-The installer prints the path it used, in "Installing into …"; tell the person
-that one.
 >
 > That is what lets the app post the paste at the cursor. Without it, attempting
 > a dictation opens a warning instead of recording audio that cannot be inserted.
 >
 > After turning it on, try the key again. If macOS still reports the permission
 > as missing, **quit NeverType from the menu bar menu and open it again**.
+
+The installer prints the path it used, in "Installing into …"; when the person
+looks for the app with the **+**, tell them that one.
 
 Do not continue until the person confirms they did it.
 
