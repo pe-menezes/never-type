@@ -616,9 +616,11 @@ and `windowWillClose` never comes, which is where the vocabulary window saves.
 
 The app registers `atexit { _exit(0) }` in `applicationWillTerminate`. The
 handlers run last registered first, and ggml's is queued when the model loads,
-so this one runs ahead of it, after the windows close. Measured: `exited due
-to exit(0)` with the model idle, loading and mid transcription. SIGTERM from
-the install scripts runs none of this and is unaffected.
+so this one runs ahead of it, after the windows close. In the same test app
+that gave `exited due to exit(0)` with the model idle, loading and mid
+transcription. For the real app, the `Install` workflow clicks **Quit
+NeverType** with the model loaded and requires that line from launchd. SIGTERM
+from the install scripts runs none of this and is unaffected.
 
 ---
 
