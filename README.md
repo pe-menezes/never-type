@@ -43,27 +43,27 @@ The [reference](docs/reference.md) covers controls, accepted keys and settings.
 
 - Apple Silicon Mac running macOS 14 or later.
 - Swift 6.0.3 or later, supplied by Xcode Command Line Tools or Xcode.
-- `cmake` for the build. Model setup also needs Homebrew and Python 3.
-- The 547 MB Whisper model, stored separately from the app.
+- Nothing else to install first: the installer downloads the 547 MB Whisper
+  model, stored separately from the app, and a pinned `cmake` for the build
+  when there is none.
 
 ## Install
 
 NeverType currently ships as source. Installation compiles the app locally and
 creates a local signing certificate.
 
-With the prerequisites installed:
+With the Command Line Tools installed:
 
 ```bash
 git clone https://github.com/pe-menezes/never-type.git
 cd never-type
-bash scripts/setup-bench.sh  # downloads dependencies and converts three models
-bash scripts/fetch-model.sh  # installs the model NeverType uses
-bash scripts/install.sh     # builds, signs, installs and opens the app
+bash scripts/install.sh  # builds, downloads the model, installs and opens the app
 ```
 
-Model setup can take a while and downloads more than the final 547 MB model.
-If you already have a compatible model file, the
-[installation guide](docs/INSTALL.md#3-the-model) explains how to use it.
+The first run takes a few minutes. If your network blocks the model download,
+or you already have the model file, the
+[installation guide](docs/INSTALL.md#if-the-network-blocks-the-download)
+explains the two ways out.
 
 Grant **Microphone** and **Accessibility** when macOS asks, then dictate into a
 text field to verify the installation. The [installation guide](docs/INSTALL.md)
@@ -77,8 +77,9 @@ The installed app makes no network request on its own. The one exception is
 on the source checkout it was built from and tells you whether there is a newer
 version. Nothing checks on a timer or at launch. Applying an update opens
 Terminal and runs `scripts/update.sh` there; the app never updates itself from
-the inside. Build, model setup and update scripts download source code,
-dependencies and model files when you run them.
+the inside. The install and update scripts download source code, the pinned
+`cmake` package and the model file when you run them, each checked against a
+pinned commit or SHA-256.
 
 NeverType stores the last 30 transcriptions, the last dictation's audio, the
 audio of each dictation whose transcription failed (kept until **Transcribe

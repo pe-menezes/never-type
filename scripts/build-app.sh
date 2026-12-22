@@ -15,6 +15,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$REPO_ROOT/scripts/pinned-cmake.sh"
 APP="$REPO_ROOT/build/NeverType.app"
 BUNDLE_ID="com.nevertype.app"
 
@@ -190,7 +191,10 @@ identity_present || fail "the identity '$IDENTITY' did not become available in t
 
 # The keychain is locked again at the end of the build, with or without an
 # error. Shrinks the window in which the key is usable without the password.
-trap 'security lock-keychain "$KEYCHAIN" 2>/dev/null || true' EXIT
+# The same exit removes the cmake extracted for this build, if one was: 276 MB
+# that are rebuilt from the cached package in seconds.
+CMAKE_WORK=""
+trap 'security lock-keychain "$KEYCHAIN" 2>/dev/null || true; [ -z "${CMAKE_WORK:-}" ] || rm -rf "$CMAKE_WORK"' EXIT
 
 perms="$(stat -f%Lp "$KEYCHAIN")"
 [ "$perms" = "600" ] || { chmod 600 "$KEYCHAIN"; warn "keychain permissions were $perms, corrected to 600"; }
@@ -221,7 +225,12 @@ VAD_MODEL_SHA256="2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb69
 WHISPER_COMMIT="306c88f4d1286aec1bf96e544632897886af5501"
 
 build_whisper_static() {
-  command -v cmake >/dev/null || fail "cmake not found. Run: brew install cmake"
+  # Only here, where whisper.cpp has to compile: a build that reuses vendor/
+  # needs no cmake, and downloads nothing.
+  CMAKE_WORK="$(mktemp -d)"
+  locate_cmake "$REPO_ROOT/.cache" "$CMAKE_WORK" || fail "$CMAKE_ERROR.
+      Run bash scripts/build-app.sh again, or install cmake yourself and put it on the PATH."
+  ok "cmake at $CMAKE_BIN"
   local src="$REPO_ROOT/.cache/whisper-src" build="$REPO_ROOT/.cache/whisper-static"
   local log="$REPO_ROOT/.cache/whisper-build.log"
 
@@ -254,7 +263,7 @@ build_whisper_static() {
   # it from an external dylib, which is precisely what we are eliminating.
   # The deployment target follows the package's; without it the linker warns
   # that the objects were built for a newer macOS than the target.
-  cmake -S "$src" -B "$build" \
+  "$CMAKE_BIN" -S "$src" -B "$build" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \
     -DBUILD_SHARED_LIBS=OFF \
@@ -263,7 +272,7 @@ build_whisper_static() {
     -DWHISPER_BUILD_SERVER=OFF -DWHISPER_USE_SYSTEM_GGML=OFF >"$log" 2>&1 \
     || fail "cmake configuration failed. Diagnostics in: $log
       $(tail -3 "$log" | sed 's/^/      /')"
-  cmake --build "$build" --config Release -j "$(sysctl -n hw.ncpu)" >>"$log" 2>&1 \
+  "$CMAKE_BIN" --build "$build" --config Release -j "$(sysctl -n hw.ncpu)" >>"$log" 2>&1 \
     || fail "whisper.cpp compilation failed. Diagnostics in: $log
       $(tail -3 "$log" | sed 's/^/      /')"
 

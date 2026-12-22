@@ -1,0 +1,594 @@
+#!/usr/bin/env python3
+"""Exercise the install scripts against a local server, in copies of the scripts.
+
+Each test copies the scripts it runs into a temporary repository and swaps, in
+the copy only, the pinned address and sha256 for those of a small fixture
+served from 127.0.0.1, and /Applications for a temporary folder. Before running,
+it checks that every swap happened and that the commands that would reach the
+real app (pgrep, pkill, open, codesign, security) resolve to stubs. The scripts
+run under /bin/bash with only the system folders on the PATH, which is what a
+Mac with the Command Line Tools and nothing else has: /bin/bash there is 3.2,
+where an empty array under `set -u` aborts.
+"""
+import hashlib
+import http.server
+import io
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import tarfile
+import tempfile
+import threading
+import unittest
+
+SCRIPTS = Path(__file__).resolve().parent
+BASH = '/bin/bash'
+SYSTEM_PATH = '/usr/bin:/bin:/usr/sbin:/sbin'
+MODEL_NAME = 'ggml-large-v3-turbo-q5_0.bin'
+PINNED_MODEL_URL = ('https://huggingface.co/ggerganov/whisper.cpp/resolve/'
+                    '5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q5_0.bin')
+PINNED_MODEL_SHA256 = '394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2'
+PINNED_CMAKE_URL = ('https://github.com/Kitware/CMake/releases/download/v4.5.2/'
+                    'cmake-4.5.2-macos-universal.tar.gz')
+PINNED_CMAKE_SHA256 = '55d0cc30ab949dfa074a84cce5b90b45554ed035e032cd6470bc8dae09e86778'
+STUBBED = ('pgrep', 'pkill', 'open', 'codesign', 'security')
+
+FIXTURE = b'lmgg' + bytes(range(256)) * 64
+FIXTURE_SHA256 = hashlib.sha256(FIXTURE).hexdigest()
+# Same size and magic, other bytes: only the checksum can tell it apart.
+LOOKALIKE = b'lmgg' + bytes(reversed(range(256))) * 64
+HTML_PAGE = b'<!doctype html><html><body>Access denied by your network policy</body></html>\n'
+# The app's own check: magic in hex and a 400 MB floor (ModelStore in
+# Transcriber.swift). A sparse file passes it without writing 450 MB.
+ACCEPTED_BYTES = 450 * 1048576
+
+
+def cmake_archive(with_program=True):
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode='w:gz') as archive:
+        name = 'cmake-4.5.2-macos-universal/CMake.app/Contents/bin/cmake'
+        if not with_program:
+            name = 'cmake-4.5.2-macos-universal/CMake.app/Contents/README'
+        body = b'#!/bin/sh\necho "fake cmake $*"\n'
+        info = tarfile.TarInfo(name)
+        info.size = len(body)
+        info.mode = 0o755
+        archive.addfile(info, io.BytesIO(body))
+    return buffer.getvalue()
+
+
+CMAKE_ARCHIVE = cmake_archive()
+CMAKE_ARCHIVE_SHA256 = hashlib.sha256(CMAKE_ARCHIVE).hexdigest()
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+
+    def do_GET(self):
+        self.server.hits.append(self.path)
+        spec = self.server.routes.get(self.path)
+        if spec is None:
+            spec = ('body', 404, b'not found\n', 'text/plain')
+        if spec[0] == 'redirect':
+            self.send_response(302)
+            self.send_header('Location', spec[1])
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+        elif spec[0] == 'body':
+            _, status, body, content_type = spec
+            self.send_response(status)
+            self.send_header('Content-Type', content_type)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif spec[0] == 'cut':
+            # Promises the whole body and closes halfway, like a dropped link.
+            body = spec[1]
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/octet-stream')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body[:len(body) // 2])
+            self.wfile.flush()
+            self.close_connection = True
+
+    def log_message(self, *args):
+        pass
+
+
+class Server:
+    def __init__(self):
+        self.httpd = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        self.httpd.daemon_threads = True
+        # A client that hangs up on the cut body is the case, not a fault.
+        self.httpd.handle_error = lambda request, address: None
+        self.httpd.routes = {}
+        self.httpd.hits = []
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    @property
+    def base(self):
+        return 'http://127.0.0.1:%d' % self.httpd.server_address[1]
+
+    @property
+    def routes(self):
+        return self.httpd.routes
+
+    @property
+    def hits(self):
+        return self.httpd.hits
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+def refused_url():
+    """An address where nothing listens: the port was bound and released."""
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        port = probe.getsockname()[1]
+    return 'http://127.0.0.1:%d/model' % port
+
+
+def last_error(out):
+    """From the last line a script's `fail` wrote to the end."""
+    starts = [m.start() for m in re.finditer(r'^error: ', out, re.MULTILINE)]
+    assert starts, 'no error line in:\n' + out
+    return out[starts[-1]:]
+
+
+def swap(path, old, new):
+    text = path.read_text()
+    count = text.count(old)
+    assert count >= 1, '%s: %r not found, the swap would test the real value' % (path.name, old)
+    text = text.replace(old, new)
+    assert old not in text
+    path.write_text(text)
+    return count
+
+
+def write_executable(path, body):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('#!/bin/bash\n' + body + '\n')
+    path.chmod(0o755)
+
+
+def sparse_model(path, magic=b'lmgg', size=ACCEPTED_BYTES):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, 'wb') as handle:
+        handle.write(magic)
+        handle.truncate(size)
+
+
+class ScriptCase(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name).resolve()
+        self.repo = self.root / 'repo'
+        (self.repo / 'scripts').mkdir(parents=True)
+        self.home = self.root / 'home'
+        self.home.mkdir()
+        self.tmpdir = self.root / 'tmp'
+        self.tmpdir.mkdir()
+        self.apps = self.root / 'apps-folder'
+        self.apps.mkdir()
+        self.state = self.root / 'state'
+        self.state.mkdir()
+        self.log = self.root / 'stub.log'
+        self.log.write_text('')
+        self.stubs = self.root / 'stubs'
+        self.stubs.mkdir()
+        self.model_dir = self.home / 'Library/Application Support/NeverType/models'
+        self.dest = self.model_dir / MODEL_NAME
+        self.server = Server()
+        self.addCleanup(self.server.close)
+        self.addCleanup(self.temp.cleanup)
+        log = 'printf "%s\\n" "$(basename "$0") $*" >> "$STUB_LOG"'
+        write_executable(self.stubs / 'pgrep', log + '\n[ -f "$STUB_STATE/running" ] || exit 1\necho 4242')
+        write_executable(self.stubs / 'pkill', log + '\nrm -f "$STUB_STATE/running"')
+        write_executable(self.stubs / 'open', log)
+        write_executable(self.stubs / 'codesign', log)
+        write_executable(self.stubs / 'security', log + '''
+case "$1" in
+  find-identity) echo '  1) 0000 "NeverType Local Signing"' ;;
+  list-keychains) echo "    \\"$HOME/Library/Keychains/nevertype-signing.keychain-db\\"" ;;
+esac''')
+        self.env = {
+            'HOME': str(self.home),
+            'TMPDIR': str(self.tmpdir) + '/',
+            'PATH': str(self.stubs) + ':' + SYSTEM_PATH,
+            'STUB_LOG': str(self.log),
+            'STUB_STATE': str(self.state),
+            'LANG': 'en_US.UTF-8',
+        }
+
+    def copy(self, name):
+        target = self.repo / 'scripts' / name
+        shutil.copy(SCRIPTS / name, target)
+        target.chmod(0o755)
+        return target
+
+    def copy_fetch_model(self, url):
+        target = self.copy('fetch-model.sh')
+        self.assertEqual(swap(target, PINNED_MODEL_URL, url), 1)
+        self.assertEqual(swap(target, PINNED_MODEL_SHA256, FIXTURE_SHA256), 1)
+        return target
+
+    def copy_with_applications(self, name):
+        target = self.copy(name)
+        swap(target, '/Applications', str(self.apps))
+        self.assertIn(str(self.apps), target.read_text())
+        return target
+
+    def run_script(self, name, *args):
+        resolved = subprocess.run(
+            [BASH, '-c', 'for c in "$@"; do command -v "$c"; done', 'probe', *STUBBED],
+            env=self.env, capture_output=True, text=True).stdout.split()
+        self.assertEqual(resolved, [str(self.stubs / c) for c in STUBBED],
+                         'a command would reach the real system')
+        result = subprocess.run([BASH, str(self.repo / 'scripts' / name), *args], env=self.env,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        return result.returncode, re.sub(r'\x1b\[[0-9;]*m', '', result.stdout)
+
+    def stub_calls(self, command):
+        return [line for line in self.log.read_text().splitlines() if line.split(' ')[0] == command]
+
+    def leftovers(self, folder):
+        return sorted(p.name for p in folder.iterdir()) if folder.exists() else []
+
+
+class FetchModelTests(ScriptCase):
+    """scripts/fetch-model.sh, item 1 of the brief."""
+
+    def test_installed_model_with_the_pinned_sha256_is_kept_without_network(self):
+        self.copy_fetch_model(self.server.base + '/model')
+        self.dest.parent.mkdir(parents=True)
+        self.dest.write_bytes(FIXTURE)
+        code, out = self.run_script('fetch-model.sh')
+        self.assertEqual(code, 0, out)
+        self.assertIn('already installed', out)
+        self.assertEqual(self.server.hits, [])
+        self.assertEqual(self.dest.read_bytes(), FIXTURE)
+
+    def test_models_copy_with_the_pinned_sha256_is_promoted_without_network_or_receipt(self):
+        self.copy_fetch_model(refused_url())
+        source = self.repo / 'models' / MODEL_NAME
+        source.parent.mkdir()
+        source.write_bytes(FIXTURE)
+        self.dest.parent.mkdir(parents=True)
+        self.dest.write_bytes(b'previous installation')
+        Path(str(self.dest) + '.sha256').write_text('0' * 64 + '\n')
+        code, out = self.run_script('fetch-model.sh')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.dest.read_bytes(), FIXTURE)
+        self.assertEqual(self.leftovers(self.model_dir), [MODEL_NAME], 'the old receipt or a temporary stayed')
+        self.assertEqual(source.read_bytes(), FIXTURE)
+        self.assertEqual(self.leftovers(source.parent), [MODEL_NAME], 'a receipt was written in models/')
+
+    def test_models_copy_with_other_bytes_is_left_in_place_and_the_download_runs(self):
+        self.copy_fetch_model(self.server.base + '/model')
+        self.server.routes['/model'] = ('body', 200, FIXTURE, 'application/octet-stream')
+        source = self.repo / 'models' / MODEL_NAME
+        source.parent.mkdir()
+        source.write_bytes(LOOKALIKE)
+        code, out = self.run_script('fetch-model.sh')
+        self.assertEqual(code, 0, out)
+        self.assertIn('models/%s does not match' % MODEL_NAME, out)
+        self.assertEqual(source.read_bytes(), LOOKALIKE)
+        self.assertEqual(self.dest.read_bytes(), FIXTURE)
+        self.assertEqual(self.server.hits, ['/model'])
+        self.assertEqual(self.leftovers(self.model_dir), [MODEL_NAME])
+
+    def test_download_follows_the_redirect_and_a_second_run_needs_no_network(self):
+        self.copy_fetch_model(self.server.base + '/resolve')
+        self.server.routes['/resolve'] = ('redirect', self.server.base + '/cdn/model')
+        self.server.routes['/cdn/model'] = ('body', 200, FIXTURE, 'application/octet-stream')
+        code, out = self.run_script('fetch-model.sh')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.dest.read_bytes(), FIXTURE)
+        self.assertEqual(self.server.hits, ['/resolve', '/cdn/model'])
+        self.assertEqual(self.leftovers(self.model_dir), [MODEL_NAME])
+        code, out = self.run_script('fetch-model.sh')
+        self.assertEqual(code, 0, out)
+        self.assertIn('already installed', out)
+        self.assertEqual(self.server.hits, ['/resolve', '/cdn/model'])
+
+    def test_every_failure_keeps_the_installed_model_and_names_what_happened(self):
+        cases = {
+            # name: (route or None for a refused connection, kind, words in the reason)
+            'refused': (None, 'not downloaded', 'Failed to connect'),
+            'forbidden': (('body', 403, b'Forbidden\n', 'text/plain'), 'not downloaded', 'returned error: 403'),
+            'cut': (('cut', FIXTURE), 'not downloaded', 'transfer closed'),
+            'html with 200': (('body', 200, HTML_PAGE, 'text/html'), 'something else', '%d bytes' % len(HTML_PAGE)),
+            'wrong bytes': (('body', 200, LOOKALIKE, 'application/octet-stream'), 'something else',
+                            '%d bytes' % len(LOOKALIKE)),
+        }
+        for name, (route, kind, reason) in cases.items():
+            for previous in (b'previous installation', None):
+                with self.subTest(name=name, previous=previous is not None):
+                    if self.dest.exists():
+                        self.dest.unlink()
+                    if previous is not None:
+                        self.dest.parent.mkdir(parents=True, exist_ok=True)
+                        self.dest.write_bytes(previous)
+                    url = refused_url() if route is None else self.server.base + '/model'
+                    self.server.routes.clear()
+                    if route is not None:
+                        self.server.routes['/model'] = route
+                    self.copy_fetch_model(url)
+                    code, out = self.run_script('fetch-model.sh')
+                    self.assertNotEqual(code, 0, out)
+                    if previous is None:
+                        self.assertFalse(self.dest.exists(), out)
+                        self.assertEqual(self.leftovers(self.model_dir), [], 'a temporary stayed')
+                    else:
+                        self.assertEqual(self.dest.read_bytes(), previous)
+                        self.assertEqual(self.leftovers(self.model_dir), [MODEL_NAME], 'a temporary stayed')
+                    if kind == 'not downloaded':
+                        self.assertIn('could not download the model', out)
+                        self.assertNotIn('not the model', out)
+                    else:
+                        self.assertIn('not the model', out)
+                        self.assertNotIn('could not download the model', out)
+                    tail = last_error(out)
+                    self.assertIn(reason, tail)
+                    self.assertIn('models/', tail)
+                    self.assertIn('bash scripts/setup-bench.sh', tail)
+                    self.assertIn('Homebrew', tail)
+
+
+class InstallTests(ScriptCase):
+    """scripts/install.sh, item 2 of the brief."""
+
+    def setUp(self):
+        super().setUp()
+        self.copy_with_applications('install.sh')
+        # The real build-app.sh touches the signing keychain; this one only
+        # leaves a bundle where install.sh expects it.
+        write_executable(self.repo / 'scripts/build-app.sh', '''
+printf "%s\\n" "build-app.sh" >> "$STUB_LOG"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+mkdir -p "$root/build/NeverType.app/Contents"
+echo new > "$root/build/NeverType.app/Contents/marker"''')
+        installed = self.apps / 'NeverType.app/Contents'
+        installed.mkdir(parents=True)
+        (installed / 'marker').write_text('old\n')
+        (self.state / 'running').write_text('')
+
+    def installed_marker(self):
+        return (self.apps / 'NeverType.app/Contents/marker').read_text()
+
+    def test_a_model_the_app_accepts_stays_without_network_or_sha256(self):
+        self.copy_fetch_model(refused_url())
+        sparse_model(self.dest)
+        code, out = self.run_script('install.sh')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.dest.stat().st_size, ACCEPTED_BYTES)
+        self.assertEqual(self.dest.read_bytes()[:4], b'lmgg')
+        self.assertEqual(self.installed_marker(), 'new\n')
+        self.assertEqual(len(self.stub_calls('open')), 1)
+
+    def test_missing_wrong_magic_or_short_model_is_fetched_before_the_swap(self):
+        cases = {
+            'missing': None,
+            'wrong magic': lambda: sparse_model(self.dest, magic=b'<htm'),
+            'below the floor': lambda: sparse_model(self.dest, size=399 * 1048576),
+        }
+        for name, prepare in cases.items():
+            with self.subTest(name=name):
+                if self.dest.exists():
+                    self.dest.unlink()
+                if prepare is not None:
+                    prepare()
+                self.server.hits.clear()
+                self.server.routes['/model'] = ('body', 200, FIXTURE, 'application/octet-stream')
+                self.copy_fetch_model(self.server.base + '/model')
+                (self.state / 'running').write_text('')
+                code, out = self.run_script('install.sh')
+                self.assertEqual(code, 0, out)
+                self.assertEqual(self.server.hits, ['/model'])
+                self.assertEqual(self.dest.read_bytes(), FIXTURE)
+                self.assertEqual(self.installed_marker(), 'new\n')
+
+    def test_a_model_that_does_not_come_stops_before_quitting_or_replacing_the_app(self):
+        self.copy_fetch_model(self.server.base + '/model')
+        self.server.routes['/model'] = ('body', 403, b'Forbidden\n', 'text/plain')
+        code, out = self.run_script('install.sh')
+        self.assertNotEqual(code, 0, out)
+        self.assertEqual(self.stub_calls('pkill'), [], 'the running app was quit')
+        self.assertEqual(self.stub_calls('open'), [])
+        self.assertTrue((self.state / 'running').exists())
+        self.assertEqual(self.installed_marker(), 'old\n')
+        self.assertIn('nothing was replaced', out)
+        self.assertIn('bash scripts/install.sh', last_error(out))
+
+
+class PinnedCmakeTests(ScriptCase):
+    """scripts/pinned-cmake.sh, item 3 of the brief."""
+
+    def setUp(self):
+        super().setUp()
+        self.cache = self.repo / '.cache'
+        self.cache.mkdir()
+        self.work = self.root / 'work'
+        self.work.mkdir()
+        self.archive_path = self.cache / 'cmake-4.5.2-macos-universal.tar.gz'
+
+    def copy_library(self, url):
+        target = self.copy('pinned-cmake.sh')
+        self.assertEqual(swap(target, PINNED_CMAKE_URL, url), 1)
+        self.assertEqual(swap(target, PINNED_CMAKE_SHA256, CMAKE_ARCHIVE_SHA256), 1)
+
+    def resolve(self):
+        code = ('source "$1"; if locate_cmake "$2" "$3"; then echo "path=$CMAKE_BIN"; '
+                '"$CMAKE_BIN" --version; else echo "reason=$CMAKE_ERROR"; exit 1; fi')
+        result = subprocess.run([BASH, '-euo', 'pipefail', '-c', code, 'test',
+                                 str(self.repo / 'scripts/pinned-cmake.sh'), str(self.cache), str(self.work)],
+                                env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        return result.returncode, result.stdout
+
+    def test_a_cmake_on_the_path_is_used_as_it_is(self):
+        self.copy_library(refused_url())
+        write_executable(self.stubs / 'cmake', 'echo "person cmake $*"')
+        code, out = self.resolve()
+        self.assertEqual(code, 0, out)
+        self.assertIn('path=%s' % (self.stubs / 'cmake'), out)
+        self.assertEqual(self.leftovers(self.cache), [])
+        self.assertEqual(self.leftovers(self.work), [])
+
+    def test_without_cmake_the_pinned_package_is_downloaded_checked_and_kept(self):
+        self.copy_library(self.server.base + '/cmake.tar.gz')
+        self.server.routes['/cmake.tar.gz'] = ('body', 200, CMAKE_ARCHIVE, 'application/gzip')
+        code, out = self.resolve()
+        self.assertEqual(code, 0, out)
+        self.assertIn('fake cmake --version', out)
+        self.assertIn('path=%s/' % self.work, out)
+        self.assertEqual(self.archive_path.read_bytes(), CMAKE_ARCHIVE)
+        self.assertEqual(self.leftovers(self.cache), [self.archive_path.name])
+        self.assertEqual(self.server.hits, ['/cmake.tar.gz'])
+
+    def test_a_cached_package_that_checks_out_needs_no_network(self):
+        self.copy_library(refused_url())
+        self.archive_path.write_bytes(CMAKE_ARCHIVE)
+        code, out = self.resolve()
+        self.assertEqual(code, 0, out)
+        self.assertIn('fake cmake --version', out)
+
+    def test_a_cached_package_that_does_not_check_out_is_deleted_and_downloaded_again(self):
+        self.copy_library(self.server.base + '/cmake.tar.gz')
+        self.server.routes['/cmake.tar.gz'] = ('body', 200, CMAKE_ARCHIVE, 'application/gzip')
+        self.archive_path.write_bytes(CMAKE_ARCHIVE[:-10])
+        code, out = self.resolve()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.archive_path.read_bytes(), CMAKE_ARCHIVE)
+        self.assertEqual(self.server.hits, ['/cmake.tar.gz'])
+
+    def test_a_failed_download_leaves_nothing_in_the_cache(self):
+        cases = {
+            'refused': (None, 'could not download cmake: Failed to connect'),
+            'forbidden': (('body', 403, b'Forbidden\n', 'text/plain'), 'returned error: 403'),
+            'html with 200': (('body', 200, HTML_PAGE, 'text/html'),
+                              'not the pinned package: %d bytes' % len(HTML_PAGE)),
+            'cut': (('cut', CMAKE_ARCHIVE), 'could not download cmake: transfer closed'),
+        }
+        for name, (route, reason) in cases.items():
+            with self.subTest(name=name):
+                self.server.routes.clear()
+                if route is not None:
+                    self.server.routes['/cmake.tar.gz'] = route
+                self.copy_library(refused_url() if route is None else self.server.base + '/cmake.tar.gz')
+                code, out = self.resolve()
+                self.assertNotEqual(code, 0, out)
+                self.assertNotIn('fake cmake', out)
+                self.assertIn('reason=', out)
+                self.assertIn(reason, out[out.index('reason='):])
+                self.assertEqual(self.leftovers(self.cache), [])
+
+    def test_a_package_without_the_program_is_refused(self):
+        empty = cmake_archive(with_program=False)
+        target = self.copy('pinned-cmake.sh')
+        swap(target, PINNED_CMAKE_URL, self.server.base + '/cmake.tar.gz')
+        swap(target, PINNED_CMAKE_SHA256, hashlib.sha256(empty).hexdigest())
+        self.server.routes['/cmake.tar.gz'] = ('body', 200, empty, 'application/gzip')
+        code, out = self.resolve()
+        self.assertNotEqual(code, 0, out)
+        self.assertIn('CMake.app/Contents/bin/cmake', out)
+
+
+class BuildAppCmakeTests(ScriptCase):
+    """scripts/build-app.sh up to the whisper.cpp source, with the keychain stubbed."""
+
+    def setUp(self):
+        super().setUp()
+        self.copy('build-app.sh')
+        write_executable(self.stubs / 'swift', 'echo "Apple Swift version 6.1.2 (swift-6.1.2-RELEASE)"')
+        keychain = self.home / 'Library/Keychains/nevertype-signing.keychain-db'
+        keychain.parent.mkdir(parents=True)
+        keychain.write_text('')
+        keychain.chmod(0o600)
+        # Not a git checkout: the commit check refuses it before any clone,
+        # so nothing here reaches GitHub.
+        (self.repo / '.cache/whisper-src').mkdir(parents=True)
+
+    def library(self, url):
+        target = self.copy('pinned-cmake.sh')
+        swap(target, PINNED_CMAKE_URL, url)
+        swap(target, PINNED_CMAKE_SHA256, CMAKE_ARCHIVE_SHA256)
+
+    def assert_locked_and_clean(self, out):
+        security = self.stub_calls('security')
+        self.assertTrue(security, out)
+        self.assertTrue(security[-1].startswith('security lock-keychain'), security)
+        self.assertEqual(self.leftovers(self.tmpdir), [], 'the extracted cmake stayed behind')
+
+    def test_a_failed_cmake_download_locks_the_keychain_and_says_what_to_do(self):
+        self.server.routes['/cmake.tar.gz'] = ('body', 403, b'Forbidden\n', 'text/plain')
+        self.library(self.server.base + '/cmake.tar.gz')
+        code, out = self.run_script('build-app.sh')
+        self.assertNotEqual(code, 0, out)
+        tail = last_error(out)
+        self.assertIn('403', tail)
+        self.assertIn('Run bash scripts/build-app.sh again', tail)
+        self.assertIn('install cmake yourself', tail)
+        self.assertNotIn('brew install', out)
+        self.assert_locked_and_clean(out)
+        self.assertEqual(self.leftovers(self.repo / '.cache'), ['whisper-src'])
+
+    def test_the_extracted_cmake_is_gone_after_a_later_error(self):
+        self.server.routes['/cmake.tar.gz'] = ('body', 200, CMAKE_ARCHIVE, 'application/gzip')
+        self.library(self.server.base + '/cmake.tar.gz')
+        code, out = self.run_script('build-app.sh')
+        self.assertNotEqual(code, 0, out)
+        self.assertIn('is not the expected commit', out)
+        self.assertEqual(self.server.hits, ['/cmake.tar.gz'])
+        self.assert_locked_and_clean(out)
+
+
+class VerifyInstallTests(ScriptCase):
+    """scripts/verify-install.sh, item 4 of the brief."""
+
+    def setUp(self):
+        super().setUp()
+        self.copy_with_applications('verify-install.sh')
+        write_executable(self.repo / 'scripts/install.sh', 'exit 0')
+        resources = self.apps / 'NeverType.app/Contents/Resources'
+        resources.mkdir(parents=True)
+        (resources / 'ggml-silero-v6.2.0.bin').write_bytes(b'lmgg' + b'\0' * 900 * 1024)
+        (self.state / 'running').write_text('')
+
+    def model_section(self, out):
+        return out[out.index('==> Model'):out.index('==> Permissions')]
+
+    def test_a_bad_model_sends_to_fetch_model_alone(self):
+        cases = {
+            'missing': None,
+            'wrong magic': lambda: sparse_model(self.dest, magic=b'<htm'),
+            'truncated': lambda: sparse_model(self.dest, size=100 * 1024),
+        }
+        for name, prepare in cases.items():
+            with self.subTest(name=name):
+                if self.dest.exists():
+                    self.dest.unlink()
+                if prepare is not None:
+                    prepare()
+                code, out = self.run_script('verify-install.sh')
+                self.assertNotEqual(code, 0, out)
+                section = self.model_section(out)
+                self.assertIn('Run: bash scripts/fetch-model.sh', section)
+                self.assertNotIn('setup-bench', section)
+                self.assertNotIn('rm ', section)
+
+    def test_a_good_model_passes(self):
+        sparse_model(self.dest)
+        code, out = self.run_script('verify-install.sh')
+        self.assertEqual(code, 0, out)
+        self.assertIn('valid (450 MB)', self.model_section(out))
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -43,27 +43,27 @@ A [referência](docs/reference.md) detalha os controles, teclas aceitas e ajuste
 
 - Mac com Apple Silicon e macOS 14 ou mais recente.
 - Swift 6.0.3 ou mais recente, fornecido pelo Command Line Tools do Xcode ou Xcode.
-- `cmake` para compilar. A preparação dos modelos também exige Homebrew e Python 3.
-- O modelo Whisper de 547 MB, armazenado separadamente do app.
+- Nada mais para instalar antes: o instalador baixa o modelo Whisper de 547 MB,
+  armazenado separadamente do app, e um `cmake` fixado para compilar quando não
+  houver um.
 
 ## Instalar
 
 O NeverType atualmente distribui o código-fonte. A instalação compila o app na
 sua máquina e cria um certificado local de assinatura.
 
-Com os pré-requisitos instalados:
+Com as Command Line Tools instaladas:
 
 ```bash
 git clone https://github.com/pe-menezes/never-type.git
 cd never-type
-bash scripts/setup-bench.sh  # baixa dependências e converte três modelos
-bash scripts/fetch-model.sh  # instala o modelo usado pelo NeverType
-bash scripts/install.sh     # compila, assina, instala e abre o app
+bash scripts/install.sh  # compila, baixa o modelo, instala e abre o app
 ```
 
-A preparação pode demorar e baixa mais do que os 547 MB do modelo final. Se você
-já tem um arquivo de modelo compatível, o
-[guia de instalação](docs/INSTALL.pt-BR.md#3-o-modelo) explica como usá-lo.
+A primeira vez leva alguns minutos. Se a sua rede bloquear o download do modelo,
+ou se você já tiver o arquivo, o
+[guia de instalação](docs/INSTALL.pt-BR.md#se-a-rede-bloquear-o-download)
+explica as duas saídas.
 
 Conceda **Microfone** e **Acessibilidade** quando o macOS pedir e dite em um campo
 de texto para verificar a instalação. O [guia de instalação](docs/INSTALL.pt-BR.md)
@@ -77,8 +77,9 @@ O app instalado não faz requisição de rede por conta própria. A única exce�
 de origem de onde foi compilado e diz se há versão mais nova. Nada checa por
 timer nem ao abrir. Aplicar a atualização abre o Terminal e roda
 `scripts/update.sh` lá; o app nunca se atualiza por dentro. Os scripts de
-compilação, preparação dos modelos e atualização baixam código-fonte,
-dependências e modelos quando você os executa.
+instalação e atualização baixam código-fonte, o pacote fixado do `cmake` e o
+arquivo do modelo quando você os executa, cada um conferido contra um commit ou
+SHA-256 fixado.
 
 O NeverType guarda as últimas 30 transcrições, o áudio do último ditado, o
 áudio de cada ditado cuja transcrição falhou (guardado até o **Transcribe

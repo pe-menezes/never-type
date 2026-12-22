@@ -101,17 +101,20 @@ patterns:
 | `Sources/NeverType/VocabularyWindow.swift` | As duas listas do vocabulário, em abas editáveis |
 | `Sources/NeverType/TriggerCapturePanel.swift` | O painel que espera a próxima tecla ou botão: os dois monitores, a linha de status, a dica de 5 s |
 | `scripts/build-app.sh` | Compila o whisper estático, monta o bundle, assina com identidade estável |
-| `scripts/setup-bench.sh` | Constrói os modelos ggml a partir do CDN da OpenAI |
+| `scripts/pinned-cmake.sh` | Só funções: o `cmake` do PATH, ou o pacote da Kitware fixado por sha256 |
+| `scripts/fetch-model.sh` | Põe o modelo no lugar: o instalado, o de `models/` ou o download, sempre com o sha256 fixado |
+| `scripts/setup-bench.sh` | Constrói os modelos da bancada a partir do CDN da OpenAI; é também a saída de quem não alcança o Hugging Face |
 | `scripts/bench.sh` | Mede latência e qualidade por modelo |
-| `scripts/install.sh` | Instala em `/Applications` e conduz as permissões |
+| `scripts/install.sh` | O comando único: compila, busca o modelo, encerra o app, troca em `/Applications`, abre e conduz as permissões |
+| `scripts/test-install-scripts.py` | Os scripts de instalação contra um servidor em 127.0.0.1, em cópias com os valores fixados trocados |
 | `docs/model-choice.md` | Qual modelo foi escolhido, com os números |
 | `docs/pitfalls.md` | O que quebrou, e o custo medido de cada erro |
 
 ## Dependencies (critical only)
 
 - **whisper.cpp** (`306c88f4…`, MIT) — motor de transcrição, compilado estático
-- **Whisper large-v3-turbo** (OpenAI, MIT — código e pesos) — modelo, 547 MB, fora do repo
-- **cmake** (Homebrew) — só para compilar; não é dependência de execução
+- **Whisper large-v3-turbo** (OpenAI, MIT, código e pesos): modelo, 547 MB, fora do repo. O arquivo q5_0 vem do Hugging Face, fixado por revisão e sha256, com os mesmos bytes da conversão do original
+- **cmake**: só para compilar, o da pessoa ou o pacote oficial da Kitware 4.5.2 fixado por sha256. O app instalado roda sem ele
 - Nenhuma dependência SwiftPM externa
 
 ## Known Issues / Tech Debt

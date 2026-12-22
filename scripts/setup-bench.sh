@@ -4,11 +4,15 @@
 #
 # Idempotent: running again redoes nothing that is already done.
 #
-# Why it does not download the ready-made .bin from Hugging Face: on networks
-# that filter by domain, it is often on the blocklist — and that is where the
-# ggml files live. OpenAI's CDN, which serves the original .pt checkpoints,
-# rarely is. So the path is to get the .pt from there and convert it: one extra
-# step, and the setup works on a restricted network.
+# Installing the app does not need this script: scripts/fetch-model.sh downloads
+# the one model the app loads, ready, from Hugging Face. This one is for the
+# bench, which compares three models, and for a network that blocks Hugging
+# Face: on networks that filter by domain it is often on the blocklist, while
+# OpenAI's CDN, which serves the original .pt checkpoints, rarely is. So it gets
+# the .pt from there and converts it. For large-v3-turbo-q5_0 the conversion
+# gives the same bytes Hugging Face publishes (four in four, measured
+# 2026-12-22), so fetch-model.sh accepts it from models/; the other two models
+# come out with bytes of their own and keep their .sha256 receipts.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

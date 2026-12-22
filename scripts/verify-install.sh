@@ -29,10 +29,10 @@ APP_LOG="$HOME/Library/Application Support/NeverType/nevertype.log"
 # name.
 GGML_MAGIC_HEX=6c6d6767
 # 400 MB for a 547 MB model — the same floor as ModelStore.minimumBytes in the
-# app, install.sh and fetch-model.sh. A low floor would approve an interrupted
-# download: reproduced with 100 KB of the real model, whisper.cpp accepts it as
-# an "empty model" and the process dies on the first inference
-# (docs/pitfalls.md).
+# app and install.sh; fetch-model.sh compares the sha256. A low floor would
+# approve an interrupted download: reproduced with 100 KB of the real model,
+# whisper.cpp accepts it as an "empty model" and the process dies on the first
+# inference (docs/pitfalls.md).
 MODEL_MIN_MB=400
 
 # The VAD model that ships inside the bundle. 800 KB for an 864 KB file, the
@@ -116,23 +116,27 @@ fi
 
 # --- the model ----------------------------------------------------------------
 
+# Every bad model gets the same one command: fetch-model.sh checks the sha256,
+# replaces a file that does not match on its own, and names the way out when
+# the network blocks the download. Telling an agent to `rm` first only added a
+# step that deletes.
 info "Model"
 if [ ! -f "$MODEL" ]; then
   problem "model missing at $MODEL.
-      Run: bash scripts/setup-bench.sh && bash scripts/fetch-model.sh
-      If your network blocks the download, see docs/INSTALL.md — copying from
-      another machine is a valid path, but the file has to come in through models/."
+      Run: bash scripts/fetch-model.sh"
 else
   model_magic="$(head -c 4 "$MODEL" | xxd -p)"
   model_mb=$(( $(stat -f%z "$MODEL") / 1048576 ))
   if [ "$model_magic" != "$GGML_MAGIC_HEX" ]; then
     problem "the file at $MODEL is not a ggml: magic $model_magic, expected $GGML_MAGIC_HEX.
       A filtering proxy returns an HTML error page under a model's name, and
-      this is exactly how that shows up. Delete it and redo: rm '$MODEL'"
+      this is exactly how that shows up.
+      Run: bash scripts/fetch-model.sh"
   elif [ "$model_mb" -lt "$MODEL_MIN_MB" ]; then
     problem "truncated model: $model_mb MB, minimum $MODEL_MIN_MB MB.
       The first bytes of an interrupted download are right, so the magic alone
-      does not catch this. Delete it and redo: rm '$MODEL'"
+      does not catch this.
+      Run: bash scripts/fetch-model.sh"
   else
     ok "valid ($model_mb MB)"
   fi

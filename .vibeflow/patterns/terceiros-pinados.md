@@ -17,6 +17,11 @@ linhas de C++ que entram no binário.
 ## Where
 
 - `scripts/build-app.sh` — `WHISPER_COMMIT`, manifesto de `vendor/`
+- `scripts/pinned-cmake.sh`: `CMAKE_URL` e `CMAKE_SHA256`, o pacote oficial da
+  Kitware que entra quando não há `cmake` no PATH (desde 22/12/2026)
+- `scripts/fetch-model.sh`: `MODEL_URL` numa revisão do Hugging Face e
+  `MODEL_SHA256`: 547 MB que o processo que detém Acessibilidade carrega
+  (desde 22/12/2026)
 - `scripts/setup-bench.sh` — `CONVERTER_SHA256`, `OPENAI_WHISPER_COMMIT`
 
 ## The Pattern

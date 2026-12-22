@@ -3,6 +3,58 @@
 Registro das decisões de arquitetura, a mais recente primeiro. O backlog guarda
 a lista curta em "Decidido e fechado"; aqui fica o contexto de cada uma.
 
+### 2026-12-22: Instalar é um comando, e o Mac só precisa das Command Line Tools
+**Decision:** `bash scripts/install.sh` compila, busca o modelo, encerra o app
+que roda, troca o instalado e abre, nessa ordem. O modelo desce pronto:
+`fetch-model.sh` fixa o endereço por revisão do repositório do ggml no Hugging
+Face (`5359861c…`) e o conteúdo por sha256 (`39422170…`, 574.041.195 bytes), e
+aceita, nesta ordem, o modelo instalado com esse sha256, a cópia de `models/`
+com esse sha256 (sem recibo: o `.sha256` deixa de ser lido e escrito ali, e o
+velho sai quando o modelo é trocado) ou o download, que vai para um temporário
+na pasta de destino e só é renomeado depois de conferido. Em toda falha o
+temporário some, o modelo instalado fica e a mensagem diz se não baixou (com o
+motivo do curl) ou se veio outra coisa (com o tamanho), e termina nas duas
+saídas: trazer o `.bin` de outro Mac para `models/` ou construir do original
+com `setup-bench.sh`. O `install.sh` confere o modelo instalado como o app
+confere (magic em hexadecimal e piso de 400 MB) e não compara sha256: uma
+atualização nunca mexe num modelo que o app aceita. Se o modelo não vem, ele
+para antes do `pkill` e antes de tocar em `/Applications`. O `cmake` é o do
+PATH; sem ele, e só quando o whisper.cpp precisa compilar, `build-app.sh` usa o
+pacote oficial da Kitware 4.5.2, fixado por sha256 em `scripts/pinned-cmake.sh`
+(biblioteca só de funções, testável sem o keychain). O pacote fica em `.cache/`,
+conferido a cada uso; o extraído vive numa pasta temporária que o `trap` de EXIT
+apaga junto com o trancamento do keychain. O `install.yml` passou a provar um
+Mac com as Command Line Tools e mais nada: todo passo que roda script do projeto
+vê só `/usr/bin:/bin:/usr/sbin:/sbin`, e um passo falha se `brew`, `cmake`,
+`whisper-cli` ou `whisper-quantize` responderem ali.
+**Context:** Até aqui, instalar pedia Homebrew, `cmake`, `whisper.cpp` e Python,
+3,6 GB de três modelos baixados e convertidos, para o app usar um modelo só. A
+conversão do original da OpenAI dá os mesmos bytes do arquivo publicado: quatro
+vezes em quatro, com torch 2.8.0, 2.13.0 e 2.16.0, Python 3.9.6, 3.14 e 3.15.3 e
+`whisper-quantize` 1.8.4, 1.9.6 e o do commit fixado (medido em 22/12, num Mac e
+na rodada 51034243231). Os outros dois modelos da bancada saem com bytes
+diferentes dos publicados e seguem com recibo. Com o PATH do sistema e o `cmake`
+fixado, `build-app.sh` compilou em 118 s no macos-15 e 132 s no macos-26, e o
+modelo desceu em 12 s e 9 s. O que a prova semanal deixa de vigiar: o Homebrew,
+que agora só serve à bancada. A quebra de setembro (rename da fórmula, 12/09 a
+21/09) não alcança mais quem instala, e uma quebra parecida na bancada só
+aparece quando alguém rodar o `setup-bench.sh`. Ficam fora da rodada também a
+rede bloqueada, o `update.sh` e o macOS 14. Os testes
+(`scripts/test-install-scripts.py`) rodam cópias dos scripts com endereço,
+sha256 e `/Applications` trocados, contra um servidor em `127.0.0.1` com
+redirecionamento, 403, página HTML com 200 e corpo cortado, sob `/bin/bash` 3.2
+e o PATH do sistema.
+**Discarded alternatives:** Converter em todo Mac (o caminho de antes: Homebrew,
+Python e 3,6 GB para chegar aos mesmos bytes que se baixam prontos). `cmake`
+pelo pip (troca a dependência do Homebrew pela do Python e do PyPI, para um
+programa que a Kitware publica pronto num pacote só). Retomar download pela
+metade com `curl -C -` (um temporário de uma rodada anterior não tem dono nem origem
+conhecida; recomeçar custa 9 a 12 s nos runners e o sha256 confere o todo de
+qualquer jeito). Comparar sha256 na atualização (trocaria, com download de 547
+MB, o modelo que alguém construiu com `setup-bench.sh` ou trouxe de outro lugar
+e que o app aceita; e cada atualização passaria a precisar de rede para o
+modelo).
+
 ### 2026-12-22: "Transcribe Again" devolve `pending/` ao modelo, e o ditado vem primeiro
 **Decision:** Uma linha no menu, "Transcribe Again (N)", acima de "Copy Last
 Transcription", quando há áudio em `pending/`. O clique manda a fila ao modelo,

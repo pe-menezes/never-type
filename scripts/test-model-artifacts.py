@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Exercise setup recovery and model promotion in isolated temporary directories."""
+import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
+import socket
 import subprocess
 import tempfile
 import unittest
@@ -90,34 +93,43 @@ esac
     def test_fetch_preserves_existing_model_on_failure_then_promotes_verified_copy(self):
         repo = self.root / 'repo'
         (repo / 'scripts').mkdir(parents=True)
-        for filename in ('fetch-model.sh', 'model-artifacts.sh'):
-            shutil.copy(SCRIPTS / filename, repo / 'scripts' / filename)
+        script = repo / 'scripts/fetch-model.sh'
+        shutil.copy(SCRIPTS / 'fetch-model.sh', script)
         models = repo / 'models'
         models.mkdir()
         name = 'ggml-large-v3-turbo-q5_0.bin'
         source = models / name
-        source.write_bytes(b'lmgg' + b'a' * 100)
-        self.assertEqual(self.shell('model_write_receipt "$1"', source).returncode, 0)
+        good = b'lmgg' + b'a' * 100
+        # The copy checks against this fixture's sha256, and downloads from a
+        # port where nothing listens, so the only way to succeed is models/.
+        with socket.socket() as probe:
+            probe.bind(('127.0.0.1', 0))
+            port = probe.getsockname()[1]
+        text = script.read_text()
+        pinned_sha = re.search(r'^MODEL_SHA256="([0-9a-f]{64})"$', text, re.MULTILINE).group(1)
+        pinned_url = re.search(r'^MODEL_URL="(https://[^"]+)"$', text, re.MULTILINE).group(1)
+        text = text.replace(pinned_sha, hashlib.sha256(good).hexdigest())
+        text = text.replace(pinned_url, 'http://127.0.0.1:%d/model' % port)
+        self.assertNotIn(pinned_sha, text)
+        self.assertNotIn(pinned_url, text)
+        script.write_text(text)
         destination = Path(self.env['HOME']) / 'Library/Application Support/NeverType/models' / name
         destination.parent.mkdir(parents=True)
         destination.write_bytes(b'previous installation')
-        # Small fixtures exercise actual checksums and renames; stub only the size.
-        bins = self.root / 'bin'
-        bins.mkdir()
-        stat = bins / 'stat'
-        stat.write_text('#!/bin/bash\necho 524288000\n')
-        stat.chmod(0o755)
-        self.env['PATH'] = str(bins) + os.pathsep + self.env['PATH']
+        Path(str(destination) + '.sha256').write_text('0' * 64 + '\n')
         source.write_bytes(b'lmgg' + b'b' * 100)
-        command = ['bash', str(repo / 'scripts/fetch-model.sh')]
+        command = ['/bin/bash', str(script)]
         result = subprocess.run(command, env=self.env, capture_output=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(destination.read_bytes(), b'previous installation')
-        source.write_bytes(b'lmgg' + b'a' * 100)
+        self.assertEqual(sorted(p.name for p in destination.parent.iterdir()), [name, name + '.sha256'])
+        source.write_bytes(good)
         result = subprocess.run(command, env=self.env, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(destination.read_bytes(), source.read_bytes())
-        self.assertEqual(self.shell('model_has_receipt "$1"', destination).returncode, 0)
+        # The sha256 is in the script now, and a receipt left from before goes.
+        self.assertEqual(sorted(p.name for p in destination.parent.iterdir()), [name])
+        self.assertEqual(sorted(p.name for p in models.iterdir()), [name])
         self.assertEqual(subprocess.run(command, env=self.env, capture_output=True).returncode, 0)
 
     def test_recording_accepts_five_minutes_and_rejects_invalid_durations(self):

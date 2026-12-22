@@ -535,7 +535,7 @@ account and filesystem protections.
 | `vocabulario.json` | the terms and replacements you entered |
 | `historico.unreadable-<date>.json`, `vocabulario.unreadable-<date>.json` | a history or vocabulary that existed and could not be read at launch, renamed aside before anything was saved over it, with the date and time it was found. The list starts empty. If the rename fails, the original stays where it was and nothing is saved over it until the app quits |
 | `.instance.lock` | an empty file held locked while the app runs, so a second copy quits at launch |
-| `models/` | the model, 547 MB, and its local `.sha256` receipt |
+| `models/` | the model, 547 MB, checked against the SHA-256 pinned in `scripts/fetch-model.sh`. A `.sha256` receipt left next to it by older versions is removed the next time the model is replaced |
 
 **Clear History…** deletes `historico.json`, the set-aside
 `historico.unreadable-*.json`, `last.wav`, the audio in `pending/` and a
@@ -584,13 +584,19 @@ the binary. CI builds the app and runs the suite, and it runs neither of those
 two checks. The source inspection above is a manual snapshot, not continuous
 verification.
 
-The scripts do download, which is a separate thing. `setup-bench.sh` curls the
-three checkpoints from OpenAI's CDN and the ggml converter, `build-app.sh`
-clones whisper.cpp at its pinned commit, and `update.sh` runs `git fetch` and
-`git pull`. Setup also installs Homebrew packages and Python dependencies and clones
-Whisper. These network operations run when you invoke the setup, build or update
-scripts. The installed app runs none of them on its own: the update check above
-is the one it runs on a click, and applying hands the rest to Terminal.
+The scripts do download, which is a separate thing. `fetch-model.sh` curls
+the model from Hugging Face, at an address pinned to a commit and checked
+against a pinned SHA-256, and only when neither the installed model nor the
+copy in `models/` has those bytes. `build-app.sh` clones whisper.cpp at its
+pinned commit and, when there is no `cmake` on the `PATH`, curls Kitware's
+official `cmake` package, pinned by SHA-256 and kept in `.cache/`; both happen
+only when whisper.cpp has to compile. `update.sh` runs `git fetch` and
+`git pull`. The bench is the one that needs more: `setup-bench.sh` curls three
+checkpoints from OpenAI's CDN and the ggml converter, installs Homebrew packages
+and Python dependencies, and clones Whisper. These network operations run when
+you invoke the scripts. The installed app runs none of them on its own: the
+update check above is the one it runs on a click, and applying hands the rest to
+Terminal.
 
 The binary side keeps no record. `Package.swift` links Foundation, Metal,
 MetalKit and Accelerate plus six static whisper and ggml archives, and names no
@@ -643,10 +649,12 @@ across rebuilds.
 | Insertion | clipboard + synthetic ⌘V, with the focused element checked first |
 | Language | `"pt"`, fixed in `Transcriber.swift`. Another language means editing that line and rebuilding |
 
-Homebrew, cmake and python3 serve the build and the model conversion. The
-installed app runs on macOS's own frameworks plus the whisper.cpp inside its
-bundle, and what it needs from outside is the model and, on the first launch,
-the two permissions.
+Installing needs the Command Line Tools and nothing else: `cmake`, when there
+is none, comes as Kitware's pinned package, and the model comes ready.
+Homebrew and python3 serve only the bench and the conversion from OpenAI's
+original. The installed app runs on macOS's own frameworks plus the
+whisper.cpp inside its bundle, and what it needs from outside is the model and,
+on the first launch, the two permissions.
 
 ## The repository
 
@@ -654,12 +662,13 @@ the two permissions.
 |---|---|
 | `Sources/NeverTypeCore/` | audio conversion, key, transcription, insertion, vocabulary, history, tones and login item: the testable part |
 | `Sources/NeverType/` | menu bar app: icon, menu, pill, vocabulary window |
-| `scripts/setup-bench.sh` | builds the three ggml models from OpenAI's checkpoints (requires Homebrew and python3) |
-| `scripts/fetch-model.sh` | checks model magic, size and the local SHA-256 receipt before installing from `models/` |
+| `scripts/setup-bench.sh` | builds the three bench models from OpenAI's checkpoints (requires Homebrew and python3); also the way to the app's model on a network that blocks Hugging Face |
+| `scripts/fetch-model.sh` | installs the model with the pinned SHA-256: keeps the installed one, promotes the copy in `models/`, or downloads it |
 | `scripts/record-fixture.sh` | records bench fixtures in 16 kHz mono (requires `ffmpeg`) |
 | `scripts/bench.sh` | measures latency and quality per model |
 | `scripts/build-app.sh` | compiles static whisper, assembles and signs |
-| `scripts/install.sh` | installs into `/Applications` |
+| `scripts/pinned-cmake.sh` | functions only: the `cmake` on the `PATH`, or Kitware's package pinned by SHA-256 |
+| `scripts/install.sh` | the one install command: compiles, gets the model, quits the running app, installs into `/Applications` and opens it |
 | `scripts/verify-install.sh` | checks app, signature, process and model by bytes; warns about permissions from the app log |
 | `scripts/update.sh` | fetches the remote, rebuilds, reinstalls and verifies |
 | [`INSTALL.md`](INSTALL.md) | installation guide written for a coding agent to execute |
