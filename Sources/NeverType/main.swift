@@ -643,14 +643,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// first, with how much goes. Behind the gate of the other alerts, and
     /// done with it before the alert of what is left, so that one is never
     /// silenced by the question.
-    private func askToClear(transcriptions: Int, pendingAudio: Int) -> Bool {
+    private func askToClear(_ question: String) -> Bool {
         guard permissionAlertGate.begin() else { return false }
         defer { permissionAlertGate.end() }
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Clear History?"
-        alert.informativeText = MenuLayout.clearQuestion(transcriptions: transcriptions, pendingAudio: pendingAudio)
+        alert.informativeText = question
         alert.addButton(withTitle: "Delete").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
         return alert.runModal() == .alertFirstButtonReturn
@@ -662,9 +662,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// only the text and left `last.wav` behind, and until 2026-12-21 a file it
     /// could not delete stayed in silence.
     @objc private func clearHistory() {
-        let transcriptions = history.entries.count
-        let pendingAudio = keptAudio.pendingAudio().count
-        guard askToClear(transcriptions: transcriptions, pendingAudio: pendingAudio) else {
+        // The question comes back while the lists move behind it, and the
+        // deletion below runs in this same turn, with no suspension, so what
+        // goes is what was confirmed (`MenuLayout.confirmClear`).
+        guard let confirmed = MenuLayout.confirmClear(
+            read: { MenuLayout.ClearReading(transcriptions: history.entries, pendingAudio: keptAudio.pendingAudio()) },
+            ask: { askToClear($0) }
+        ) else {
             log("clear history: not confirmed, nothing deleted")
             return
         }
@@ -675,7 +679,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         recorder.forgetLastSamples()
         let left = history.clear() + keptAudio.clear(includingRecording: !dictating)
         guard !left.isEmpty else {
-            log("history cleared: \(transcriptions) transcriptions and \(pendingAudio) audio files not yet transcribed"
+            log("history cleared: \(confirmed.transcriptions.count) transcriptions and "
+                + "\(confirmed.pendingAudio.count) audio files not yet transcribed"
                 + (dictating ? "; the dictation in progress is kept" : ""))
             return
         }

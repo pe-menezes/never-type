@@ -1484,6 +1484,127 @@ struct MenuLayoutTests {
         #expect(MenuLayout.clearQuestion(transcriptions: transcriptions, pendingAudio: pending) == text)
     }
 
+    @Test("the question that comes back says why, before the numbers",
+          arguments: [
+            (1, 0, "The history changed while this was open. This deletes 1 transcription, along with any audio NeverType kept. It cannot be undone."),
+            (30, 2, "The history changed while this was open. This deletes 30 transcriptions and 2 recordings that were never transcribed, along with any other audio NeverType kept. It cannot be undone."),
+            (0, 0, "The history changed while this was open. This deletes the copy of what you said that is still on disk: the audio of the last dictation, or a history that could not be read. It cannot be undone."),
+          ])
+    func clearQuestionChanged(transcriptions: Int, pending: Int, text: String) {
+        #expect(MenuLayout.clearQuestion(transcriptions: transcriptions, pendingAudio: pending, changed: true) == text)
+    }
+
+    // MARK: - Clear History deletes only what the question showed
+
+    /// A dictation that ends with the question open changes the lists. Until
+    /// 2026-12-22 the question counted before the alert and the deletion
+    /// read again after "Delete": the question showed N and N+1 went, the
+    /// extra one sometimes the only copy of audio that never became text
+    /// (audit 3, D1).
+    private static func entry(_ n: Int) -> TranscriptEntry {
+        TranscriptEntry(text: "dictation \(n)", date: Date(timeIntervalSince1970: TimeInterval(n)))
+    }
+
+    private static func pending(_ name: String) -> URL {
+        URL(fileURLWithPath: "/nowhere/NeverType/pending/\(name).wav")
+    }
+
+    private static func reading(_ entries: ClosedRange<Int>?, _ pending: [String] = []) -> MenuLayout.ClearReading {
+        MenuLayout.ClearReading(transcriptions: entries.map { $0.reversed().map(entry) } ?? [],
+                                pendingAudio: pending.map(Self.pending))
+    }
+
+    /// Plays the disk and the person: each read takes the next reading (the
+    /// last one repeats), each question takes the next answer. Answers what
+    /// was confirmed, every question asked and how many reads there were.
+    private static func run(readings: [MenuLayout.ClearReading], answers: [Bool])
+        -> (confirmed: MenuLayout.ClearReading?, asked: [String], reads: Int) {
+        var reads = 0
+        var asked: [String] = []
+        let confirmed = MenuLayout.confirmClear(
+            read: {
+                defer { reads += 1 }
+                return readings[min(reads, readings.count - 1)]
+            },
+            ask: { question in
+                asked.append(question)
+                return asked.count <= answers.count ? answers[asked.count - 1] : false
+            })
+        return (confirmed, asked, reads)
+    }
+
+    private static func question(_ r: MenuLayout.ClearReading, changed: Bool = false) -> String {
+        MenuLayout.clearQuestion(transcriptions: r.transcriptions.count, pendingAudio: r.pendingAudio.count,
+                                 changed: changed)
+    }
+
+    @Test("nothing changes behind the question: one question, and what it showed is confirmed")
+    func clearNothingChanges() {
+        let shown = Self.reading(1...3, ["20261221-211305"])
+        let run = Self.run(readings: [shown], answers: [true])
+        #expect(run.confirmed == shown)
+        #expect(run.asked == [Self.question(shown)])
+    }
+
+    @Test("a transcription enters behind the question: it comes back with the new numbers, and that is what goes")
+    func clearTranscriptionEnters() {
+        let shown = Self.reading(1...3)
+        let after = Self.reading(1...4)
+        let run = Self.run(readings: [shown, after], answers: [true, true])
+        #expect(run.confirmed == after)
+        #expect(run.asked == [Self.question(shown), Self.question(after, changed: true)])
+        #expect(run.asked.last?.contains("4 transcriptions") == true)
+    }
+
+    @Test("audio enters pending/ behind the question: it comes back with the new numbers, and that is what goes")
+    func clearPendingAudioEnters() {
+        let shown = Self.reading(1...2)
+        let after = Self.reading(1...2, ["20261222-014500"])
+        let run = Self.run(readings: [shown, after], answers: [true, true])
+        #expect(run.confirmed == after)
+        #expect(run.asked == [Self.question(shown), Self.question(after, changed: true)])
+        #expect(run.asked.last?.contains("1 recording that was never transcribed") == true)
+    }
+
+    /// The cap of 30 keeps the count still while the list moves: a count
+    /// would let the new transcription go without being asked about.
+    @Test("the list changes and the count does not: the question still comes back")
+    func clearSameCountOtherList() {
+        let shown = Self.reading(1...TranscriptHistory.limit, ["20261221-211305"])
+        let after = Self.reading(2...(TranscriptHistory.limit + 1), ["20261221-211305"])
+        #expect(shown.transcriptions.count == after.transcriptions.count)
+        let run = Self.run(readings: [shown, after], answers: [true, true])
+        #expect(run.confirmed == after)
+        #expect(run.asked == [Self.question(shown), Self.question(after, changed: true)])
+    }
+
+    @Test("the list changes twice: it comes back each time, and the last one shown is what goes")
+    func clearChangesTwice() {
+        let first = Self.reading(1...2)
+        let second = Self.reading(1...3)
+        let third = Self.reading(1...3, ["20261222-014500"])
+        let run = Self.run(readings: [first, second, third], answers: [true, true, true])
+        #expect(run.confirmed == third)
+        #expect(run.asked == [Self.question(first), Self.question(second, changed: true),
+                              Self.question(third, changed: true)])
+    }
+
+    @Test("Cancel on the first question deletes nothing")
+    func clearCancelFirst() {
+        let run = Self.run(readings: [Self.reading(1...3)], answers: [false])
+        #expect(run.confirmed == nil)
+        #expect(run.asked.count == 1)
+    }
+
+    @Test("Cancel on the question that came back deletes nothing")
+    func clearCancelSecond() {
+        let shown = Self.reading(1...3)
+        let after = Self.reading(1...4)
+        let run = Self.run(readings: [shown, after], answers: [true, false])
+        #expect(run.confirmed == nil)
+        #expect(run.asked == [Self.question(shown), Self.question(after, changed: true)])
+    }
+
     @Test("what could not be deleted is named the way it is found in the folder")
     func leftoverNames() {
         let folder = URL(fileURLWithPath: "/nowhere/NeverType")
@@ -1504,7 +1625,7 @@ struct MenuLayoutTests {
     @Test("Clear History asks behind the shared gate, with Delete and Cancel, held whole")
     func clearQuestionWiring() throws {
         let source = try Self.mainSource()
-        let ask = try Self.body(of: "private func askToClear(transcriptions: Int, pendingAudio: Int) -> Bool {", in: source)
+        let ask = try Self.body(of: "private func askToClear(_ question: String) -> Bool {", in: source)
         #expect(Self.codeLines(ask) == [
             "guard permissionAlertGate.begin() else { return false }",
             "defer { permissionAlertGate.end() }",
@@ -1512,15 +1633,15 @@ struct MenuLayoutTests {
             "let alert = NSAlert()",
             "alert.alertStyle = .warning",
             "alert.messageText = \"Clear History?\"",
-            "alert.informativeText = MenuLayout.clearQuestion(transcriptions: transcriptions, pendingAudio: pendingAudio)",
+            "alert.informativeText = question",
             "alert.addButton(withTitle: \"Delete\").hasDestructiveAction = true",
             "alert.addButton(withTitle: \"Cancel\").keyEquivalent = \"\\u{1b}\"",
             "return alert.runModal() == .alertFirstButtonReturn",
         ], "the question, line by line:\n\(ask)")
     }
 
-    /// The order is the guarantee: the counts read before the question, the
-    /// dictation read after it, the samples forgotten, every copy deleted
+    /// The order is the guarantee: the question asked until what it showed
+    /// is still on disk, the dictation read after it, the samples forgotten, every copy deleted
     /// with a `recording.wav` in use spared, and what is left named in the
     /// log and in an alert the question's gate no longer holds.
     @Test("Clear History deletes every copy but the dictation in progress, and says what is left, held whole")
@@ -1528,9 +1649,10 @@ struct MenuLayoutTests {
         let source = try Self.mainSource()
         let clear = try Self.body(of: "@objc private func clearHistory() {", in: source)
         #expect(Self.codeLines(clear) == [
-            "let transcriptions = history.entries.count",
-            "let pendingAudio = keptAudio.pendingAudio().count",
-            "guard askToClear(transcriptions: transcriptions, pendingAudio: pendingAudio) else {",
+            "guard let confirmed = MenuLayout.confirmClear(",
+            "read: { MenuLayout.ClearReading(transcriptions: history.entries, pendingAudio: keptAudio.pendingAudio()) },",
+            "ask: { askToClear($0) }",
+            ") else {",
             "log(\"clear history: not confirmed, nothing deleted\")",
             "return",
             "}",
@@ -1538,7 +1660,8 @@ struct MenuLayoutTests {
             "recorder.forgetLastSamples()",
             "let left = history.clear() + keptAudio.clear(includingRecording: !dictating)",
             "guard !left.isEmpty else {",
-            "log(\"history cleared: \\(transcriptions) transcriptions and \\(pendingAudio) audio files not yet transcribed\"",
+            "log(\"history cleared: \\(confirmed.transcriptions.count) transcriptions and \"",
+            "+ \"\\(confirmed.pendingAudio.count) audio files not yet transcribed\"",
             "+ (dictating ? \"; the dictation in progress is kept\" : \"\"))",
             "return",
             "}",

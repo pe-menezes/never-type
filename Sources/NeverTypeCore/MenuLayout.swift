@@ -34,8 +34,15 @@ public enum MenuLayout {
     /// The question "Clear History…" asks before deleting, with how many
     /// transcriptions and how many audio files that never became text go.
     /// Written here so the singular, the plural and the two cases with no
-    /// count are under test.
-    public static func clearQuestion(transcriptions: Int, pendingAudio: Int) -> String {
+    /// count are under test. With `changed`, the question comes back after a
+    /// "Delete" because the lists moved, and says so first: the person just
+    /// clicked and would otherwise see the same alert again.
+    public static func clearQuestion(transcriptions: Int, pendingAudio: Int, changed: Bool = false) -> String {
+        let why = changed ? "The history changed while this was open. " : ""
+        return why + clearQuestionNumbers(transcriptions: transcriptions, pendingAudio: pendingAudio)
+    }
+
+    private static func clearQuestionNumbers(transcriptions: Int, pendingAudio: Int) -> String {
         func count(_ n: Int, _ one: String, _ many: String) -> String { "\(n) \(n == 1 ? one : many)" }
         var parts: [String] = []
         if transcriptions > 0 { parts.append(count(transcriptions, "transcription", "transcriptions")) }
@@ -50,6 +57,44 @@ public enum MenuLayout {
         let audio = pendingAudio > 0 ? "any other audio" : "any audio"
         return "This deletes \(parts.joined(separator: " and ")), along with \(audio) NeverType kept. "
             + "It cannot be undone."
+    }
+
+    /// What "Clear History" deletes by name, as read at one moment: the
+    /// transcriptions and the audio in `pending/`. Compared whole, not by
+    /// count: with 30 transcriptions kept, a new one drops the oldest and
+    /// the count stays 30.
+    public struct ClearReading: Equatable, Sendable {
+        public let transcriptions: [TranscriptEntry]
+        public let pendingAudio: [URL]
+
+        public init(transcriptions: [TranscriptEntry], pendingAudio: [URL]) {
+            self.transcriptions = transcriptions
+            self.pendingAudio = pendingAudio
+        }
+    }
+
+    /// Asks the question of "Clear History…" until what the person confirmed
+    /// is still what is on disk, and answers that reading, or `nil` on
+    /// Cancel at any round.
+    ///
+    /// A dictation can end while the alert is open: the hotkey reaches the
+    /// modal loop and the transcription's task runs on the main queue. Until
+    /// 2026-12-22 the question counted before the alert and the deletion read
+    /// again after "Delete", so it showed N and N+1 went, the extra one
+    /// sometimes the only copy of audio that never became text (audit 3, D1).
+    /// Whoever calls this deletes in the same turn, with no suspension, so
+    /// nothing changes between the last read and the deletion.
+    public static func confirmClear(read: () -> ClearReading, ask: (String) -> Bool) -> ClearReading? {
+        var shown = read()
+        var changed = false
+        while ask(clearQuestion(transcriptions: shown.transcriptions.count,
+                                pendingAudio: shown.pendingAudio.count, changed: changed)) {
+            let now = read()
+            if now == shown { return now }
+            shown = now
+            changed = true
+        }
+        return nil
     }
 
     /// The names of what "Clear History" could not delete, as the person

@@ -17,7 +17,10 @@ cópia de segurança, e a falta dele nunca impede nem encurta um ditado
 (`RecordingSink`, `RecordingEnd`). "Clear History…" sai do submenu, aparece na
 raiz sempre que há algo guardado, pergunta antes com as contagens, poupa o
 `recording.wav` de um ditado em curso e avisa, com os nomes, o que não conseguiu
-apagar.
+apagar. Apaga só o que a pergunta mostrou (conserto de 2026-12-22, auditoria 3,
+D1): se a lista mudou atrás do aviso, comparada inteira e não pela contagem, o
+"Delete" traz a pergunta de volta dizendo que o histórico mudou
+(`MenuLayout.confirmClear`).
 **Context:** Decidido pela pessoa que usa o app: em 2026-12-21, "a bolinha
 mostra que falhou, e o áudio fica no Mac até virar texto"; em 2026-08-29, que
 "Clear History" apaga o que ela falou. Até aqui o ditado que falhava sumia, e o

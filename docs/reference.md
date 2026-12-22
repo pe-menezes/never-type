@@ -141,7 +141,8 @@ as the orb says so:
 
 A transcription that failed keeps its audio in `pending/`, under the name its
 log line gives, until it becomes text or you delete it (below, under What
-stays on disk). A recording the menu ended fails the same way. The end of an
+stays on disk). A dictation whose file never opened has nothing to keep, and
+its log line says the audio could not be kept. A recording the menu ended fails the same way. The end of an
 older two-second failure never takes away a newer one, a dictation that has
 started since, or a failure that lasts until the next recording. A recorder error in the middle of
 a recording slashes the menu bar icon until the release, and the orb keeps
@@ -369,7 +370,10 @@ Quit NeverType             ⌘Q
   set-aside `historico.unreadable-*.json`, or a `recording.wav` left with no
   dictation running. It asks first, with how many transcriptions and how many
   recordings that never became text it deletes; **Cancel**, Esc and closing
-  the alert delete nothing. It deletes everything under What stays on disk
+  the alert delete nothing. It deletes only what the question showed: if a
+  dictation ends while the alert is open and the lists change, **Delete**
+  brings the question back, saying the history changed, with the new numbers,
+  and nothing goes until those are confirmed. It deletes everything under What stays on disk
   that holds what you said, but never the `recording.wav` of a dictation that
   is recording or being transcribed. Afterwards it checks: a file it could not
   delete gets a log line and an alert with its name.
@@ -476,7 +480,7 @@ account and filesystem protections.
 | `historico.json` | the last 30 transcriptions |
 | `recording.wav` | the dictation being recorded or transcribed. The transcription runs on the samples in memory, and this file is their backup copy: a file or folder that fails to open, or a write that fails, never stops or shortens a dictation: the menu bar icon is slashed until the release, and the log says the file failed and the recording went on. A converter that does not open still stops the recording. Cancelling, or a microphone that does not open, leaves no file |
 | `last.wav` | the audio of the last dictation that became text or came back empty, which replaces the one before only once the text is in the history and delivered. A recording with no samples, or a cancelled one, leaves the previous `last.wav` |
-| `pending/<YYYYMMDD-HHMMSS>.wav` | the audio of a dictation whose transcription failed, or of one the app died in (moved at the next launch), kept until it becomes text or you delete it. The name is the date of the file's last write, with a numeric suffix when taken; nothing in this folder is overwritten. Every file that enters it has its WAV header repaired; one that is not a WAV goes as it is. The log line of the failure gives the name. Each minute of dictation is about 1.9 MB. A rename that fails leaves the file as `recording.wav`, with a log line, and the next dictation moves it to `pending/` before opening its own |
+| `pending/<YYYYMMDD-HHMMSS>.wav` | the audio of a dictation whose transcription failed, or of one the app died in (moved at the next launch), kept until it becomes text or you delete it. The name is the date of the file's last write, with a numeric suffix when taken; nothing in this folder is overwritten. Every file that enters it has its WAV header repaired; one that is not a WAV, or whose repair fails, goes as it is, and the log line says so. The log line of the failure gives the name. Each minute of dictation is about 1.9 MB. A rename that fails leaves the file as `recording.wav`, with a log line, and the next dictation moves it to `pending/` before opening its own |
 | `nevertype.log` | the session's diagnostics, truncated on every launch. It keeps the time and size of each transcription, never the text |
 | `vocabulario.json` | the terms and replacements you entered |
 | `historico.unreadable-<date>.json`, `vocabulario.unreadable-<date>.json` | a history or vocabulary that existed and could not be read at launch, renamed aside before anything was saved over it, with the date and time it was found. The list starts empty. If the rename fails, the original stays where it was and nothing is saved over it until the app quits |
