@@ -25,10 +25,6 @@
 #   the installed model has the pinned sha256, verify-install.sh passes and the
 #   app writes its model line.
 #
-# All three end by clicking Quit NeverType in the menu, and launchd has to record
-# exit(0): with the model loaded that quit ended in SIGABRT, unseen, until
-# 2026-12-22.
-#
 # All three start from a Mac that has the Command Line Tools and nothing else,
 # which is enforced, not assumed: every step that runs a script of this project
 # sees only /usr/bin:/bin:/usr/sbin:/sbin on the PATH, and a step fails if brew,
@@ -627,89 +623,6 @@ jobs:
           echo "NeverType runs again as pid $now, from $APP_PATH"
           bash "$RUNNER_TEMP/model-line.sh"
 
-      # Quitting from the menu with the model loaded ended in SIGABRT
-      # (2026-12-22), and nobody saw it: the app leaves the screen as asked, and
-      # only launchd's log tells. So this clicks "Quit NeverType" as a person
-      # does and requires launchd to record exit(0) for that pid. The click goes
-      # through Accessibility, which the image grants to bash and the runner: an
-      # Apple event asks for Automation, a dialog nobody here answers
-      # (docs/pitfalls.md). Last step with the app open, because it closes it.
-      - name: Prove quitting from the menu exits cleanly
-        run: |
-          export PATH="$SYSTEM_PATH"
-          pids="$(pgrep -x NeverType || true)"
-          if [ -z "$pids" ] || [ "$(wc -l <<<"$pids")" -ne 1 ]; then
-            found="${pids:-none}"
-            echo "::error::expected one NeverType running before the quit, found: ${found//$'\n'/ }"
-            exit 1
-          fi
-          pid="$pids"
-          cat > "$RUNNER_TEMP/quit-from-menu.swift" <<'SWIFT'
-          import AppKit
-
-          // Clicks "Quit <app>" in the menu of the app's menu bar icon, as a person does.
-          // Accessibility is what this needs, and not Automation: no Apple event is sent.
-          func fail(_ message: String) -> Never {
-              print("::error::\(message)")
-              exit(1)
-          }
-          func value(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
-              var result: CFTypeRef?
-              return AXUIElementCopyAttributeValue(element, name as CFString, &result) == .success ? result : nil
-          }
-          func children(_ element: AXUIElement) -> [AXUIElement] {
-              value(element, kAXChildrenAttribute) as? [AXUIElement] ?? []
-          }
-          let bundle = CommandLine.arguments[1], title = CommandLine.arguments[2]
-          guard AXIsProcessTrusted() else { fail("no Accessibility permission here, so nothing can click in a menu") }
-          guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first else {
-              fail("\(bundle) is not running")
-          }
-          let element = AXUIElementCreateApplication(app.processIdentifier)
-          guard let bar = value(element, "AXExtrasMenuBar") else { fail("\(bundle) has no icon in the menu bar") }
-          let items = children(bar as! AXUIElement).flatMap(children).flatMap(children)
-          guard let quit = items.first(where: { value($0, kAXTitleAttribute) as? String == title }) else {
-              fail("no \(title) in the menu, only: \(items.compactMap { value($0, kAXTitleAttribute) as? String })")
-          }
-          let result = AXUIElementPerformAction(quit, kAXPressAction as CFString)
-          print("clicked \(title) in pid \(app.processIdentifier), answer \(result.rawValue)")
-          SWIFT
-          # Whole seconds: `log show --start` with a fraction returns nothing.
-          start="$(date '+%Y-%m-%d %H:%M:%S')"
-          swift "$RUNNER_TEMP/quit-from-menu.swift" com.nevertype.app "Quit NeverType"
-          SECONDS=0
-          while kill -0 "$pid" 2>/dev/null; do
-            if [ "$SECONDS" -ge 30 ]; then
-              echo "::error::NeverType (pid $pid) still runs 30 s after the click on Quit NeverType"
-              exit 1
-            fi
-            sleep 1
-          done
-          echo "pid $pid gone after $SECONDS s"
-          exits="$RUNNER_TEMP/launchd-exits.txt"
-          line=""
-          SECONDS=0
-          while :; do
-            log show --style compact --start "$start" \
-              --predicate 'process == "launchd" AND eventMessage BEGINSWITH "exited due to" AND subsystem CONTAINS "com.nevertype.app"' \
-              > "$exits"
-            line="$(grep -F "[$pid]:] exited due to " "$exits" | tail -n 1 || true)"
-            if [ -n "$line" ] || [ "$SECONDS" -ge 30 ]; then
-              break
-            fi
-            sleep 2
-          done
-          if [ -z "$line" ]; then
-            echo "::error::launchd recorded no exit for NeverType pid $pid since $start, after 30 s. What it recorded for com.nevertype.app:"
-            cat "$exits"
-            exit 1
-          fi
-          if ! grep -Fq "[$pid]:] exited due to exit(0)" <<<"$line"; then
-            echo "::error::NeverType pid $pid did not exit cleanly after Quit NeverType: $line"
-            exit 1
-          fi
-          echo "$line"
-
       # Reads the log on failures too, and states what a green job leaves
       # unproven. It never decides the result of the job.
       - name: Summarize what this run saw and what stays out
@@ -735,7 +648,6 @@ jobs:
             else
               echo "The Mac of someone who updates: a clone of the previous commit installed into /Applications with the Command Line Tools and no Homebrew, cmake or Python setup, and that clone's scripts/update.sh brought in the commit under test, rebuilt, reinstalled in place and opened the app. Then, with the app made root's, bash scripts/install.sh stopped before compiling, named root as the owner, and left the app running with its version unchanged. A red step above says where that stopped."
             fi
-            echo "Last, Quit NeverType, clicked in the menu as a person does, closed the app, and launchd recorded exit(0) for it. Here too, a red step above says where that stopped."
             echo
             echo "### What the app wrote"
             echo

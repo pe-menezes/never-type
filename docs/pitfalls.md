@@ -618,9 +618,19 @@ The app registers `atexit { _exit(0) }` in `applicationWillTerminate`. The
 handlers run last registered first, and ggml's is queued when the model loads,
 so this one runs ahead of it, after the windows close. In the same test app
 that gave `exited due to exit(0)` with the model idle, loading and mid
-transcription. For the real app, the `Install` workflow clicks **Quit
-NeverType** with the model loaded and requires that line from launchd. SIGTERM
-from the install scripts runs none of this and is unaffected.
+transcription. SIGTERM from the install scripts runs none of this and is
+unaffected.
+
+CI cannot see this crash. What the model leaves on the GPU is a Metal residency
+set, and GitHub's Macs return nil for one (Apple Paravirtual device, macOS 15
+and 26), so the app without the handler left with `exit(0)` there too. On a real
+Mac, quit from the menu and read how launchd recorded it:
+
+```bash
+log show --last 5m --style compact --predicate 'process == "launchd"
+  AND eventMessage BEGINSWITH "exited due to"
+  AND subsystem CONTAINS "com.nevertype.app"'
+```
 
 ---
 
