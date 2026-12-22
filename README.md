@@ -105,8 +105,9 @@ documents the checks and their limits.
 - With a Bluetooth headset as the default input and the lid open, NeverType
   records from the Mac's built-in microphone on its own, without changing the
   system setting. The headset is used as the microphone only with the lid
-  closed, or on a Mac with no built-in microphone, and its Bluetooth
-  microphone mode lowers audio quality.
+  closed, when the Mac does not report whether the lid is open, or on a Mac
+  with no built-in microphone, and its Bluetooth microphone mode lowers audio
+  quality.
 - The local signing certificate can be used by other code running as your user
   to impersonate NeverType and inherit its permissions. See
   [signing](docs/reference.md#signing-and-what-it-costs).

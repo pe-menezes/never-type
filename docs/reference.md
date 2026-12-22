@@ -305,8 +305,9 @@ Quit NeverType             ⌘Q
   pause looks like one the pause never reached, so it gets no play and stays
   paused until you press play. Only Spotify was measured, at ~2.3 s. A
   Bluetooth headset cuts the music by itself only when it is the microphone,
-  which happens with the lid closed or with no built-in microphone, as the HFP
-  note earlier in this file says.
+  which happens with the lid closed, when the Mac does not report whether the
+  lid is open, or with no built-in microphone, as the HFP note earlier in this
+  file says.
 - **Copy Last Transcription**: appears from the first transcription on, with the
   preview in the tooltip.
 - **History**: the last 30, most recent first, with the time and a 44-character

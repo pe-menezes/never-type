@@ -44,8 +44,8 @@ funcionando.
 
 ```swift
 // Sources/NeverType/main.swift
-// O menu se remonta ao ser aberto (menuNeedsUpdate), então nunca mostra
-// estado velho.
+// The menu rebuilds itself when opened (menuNeedsUpdate), so it never
+// shows stale state.
 menu.delegate = self
 statusItem.menu = menu
 

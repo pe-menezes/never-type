@@ -105,9 +105,9 @@ documenta as verificações e seus limites.
   cerca de 13 s. O indicador flutuante mostra o progresso durante a transcrição.
 - Com um fone Bluetooth como entrada padrão e a tampa aberta, o NeverType
   grava pelo microfone embutido do Mac sozinho, sem mudar o ajuste do sistema.
-  O fone só é usado como microfone com a tampa fechada, ou num Mac sem
-  microfone embutido, e o modo de microfone Bluetooth reduz a qualidade do
-  áudio.
+  O fone só é usado como microfone com a tampa fechada, quando o Mac não
+  informa se a tampa está aberta, ou num Mac sem microfone embutido, e o modo
+  de microfone Bluetooth reduz a qualidade do áudio.
 - Outro código executando como seu usuário pode usar o certificado local para
   se passar pelo NeverType e herdar suas permissões. Veja a seção de
   [assinatura](docs/reference.md#signing-and-what-it-costs).

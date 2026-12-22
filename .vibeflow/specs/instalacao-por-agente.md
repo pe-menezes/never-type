@@ -72,6 +72,9 @@ Três arquivos.
 - **Não** notarizar, publicar cask, versionar release ou escrever changelog. A
   compilação local torna os quatro desnecessários; ver Decisão 1.
 - **Não** fazer o app baixar o modelo. O binário continua sem código de rede.
+  > Superado em 2026-09-18: o app segue sem baixar o modelo, mas tem um código
+  > de rede, o `git fetch` que roda só no clique em `Check for Updates…`
+  > (`.vibeflow/decisions.md`, "Rede só no clique").
 - **Não** tentar automatizar concessão de TCC. Não dá, e fingir que dá produz
   instalação que se declara pronta e não funciona — que é o defeito que este
   projeto mais combate.
