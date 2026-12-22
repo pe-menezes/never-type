@@ -6,23 +6,32 @@ a lista curta em "Decidido e fechado"; aqui fica o contexto de cada uma.
 ### 2026-12-22: O app mora em `/Applications` ou em `~/Applications`, e quem decide é uma biblioteca só
 **Decision:** `scripts/app-location.sh` (só funções) é a única resposta para
 "onde o NeverType mora", lida por `install.sh`, `verify-install.sh` e
-`update.sh`. A tabela: app só em `/Applications` com escrita, atualiza lá; app
-só em `/Applications` sem escrita, para; app só em `~/Applications`, atualiza
-lá, com ou sem escrita em `/Applications`; app nas duas com escrita, atualiza o
-de `/Applications` e avisa onde está o outro; nas duas sem escrita, para; sem
-app e com escrita, instala em `/Applications`; sem app e sem escrita, instala
-em `~/Applications`, criada se faltar, com uma linha dizendo que ali não
-precisa de administrador. Parar é antes de compilar no `install.sh` e antes do
-`git fetch` e do `git pull` no `update.sh`, com o app que roda intacto e as
-duas saídas escritas: quem administra o Mac atualiza, ou apaga a cópia de
-`/Applications`, e então o próprio `install.sh` instala em `~/Applications`. O
+`update.sh`. A tabela: app instalado (o de `/Applications`, quando há um em
+cada pasta) se troca onde está, com ou sem escrita em `/Applications` para um
+app de `~/Applications`, e com duas cópias o aviso diz onde está a outra; app
+instalado em que este usuário não escreve, ou cuja pasta ele não escreve, para,
+nas duas pastas; sem app e com escrita, instala em `/Applications`; sem app e
+sem escrita, instala em `~/Applications`, criada se faltar, com uma linha
+dizendo que ali não precisa de administrador. Parar é antes de compilar no
+`install.sh` e antes do `git fetch` e do `git pull` no `update.sh`, com o app
+que roda intacto, o motivo, o dono (`stat -f%Su`) e as saídas escritas: usar a
+versão que está lá, que só pede o modelo (`fetch-model.sh`); atualizar pela
+conta dona, quando não é este usuário; ou quem administra o Mac apaga o app, e
+então o próprio `install.sh` instala um novo. Parar também com o app sem
+escrita foi decidido em 22/12, depois de a `CI` mostrar que no macOS 15 a
+renomeação de um app em que este usuário não escreve falha com
+`Permission denied`, dentro de uma pasta gravável (no macOS 26 funciona): para
+nos dois sistemas, porque cada conta assina o app com o certificado dela e
+trocar o app de outra derrubaria a Acessibilidade de quem instalou. O
 `verify-install.sh` confere o app onde ele está (`/Applications` primeiro),
 avisa com duas cópias e diz qual conferiu, e sem app nenhum cita os dois
 lugares e o comando. O app nunca muda de pasta sozinho e nenhum script apaga a
 segunda cópia. A troca nunca deixa a pessoa sem app: o `install.sh` copia o
 novo para uma pasta escondida ao lado do instalado e confere a assinatura ali
 antes de encerrar o que roda, e troca por duas renomeações dentro da pasta do
-app, que valem até para um app que este usuário não apaga; o anterior volta ao
+app, que valem para um app em que este usuário escreve, mesmo com pastas de
+dentro que ele não apaga (o anterior fica então como sobra, com aviso do
+caminho); o anterior volta ao
 lugar se o novo não entra ou se a rodada é cortada, e só se apaga com o novo
 no lugar. O `install.yml` passou a provar os dois caminhos que nenhuma
 máquina tinha rodado: no macos-26, `/Applications` sem escrita

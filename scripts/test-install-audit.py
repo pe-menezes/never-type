@@ -158,7 +158,8 @@ class AuditCase(base.ScriptCase):
 
 INTERRUPTIONS = {
     # How the person stops it: Ctrl-C and closing the terminal reach the whole
-    # foreground group; a kill from another window reaches the group too.
+    # foreground group. The `kill` case is a SIGTERM sent to the whole group as
+    # well, and not a `kill <pid>` of the script alone.
     'ctrl-c': signal.SIGINT,
     'terminal closed': signal.SIGHUP,
     'kill': signal.SIGTERM,

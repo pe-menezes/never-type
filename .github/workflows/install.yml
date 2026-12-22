@@ -13,7 +13,10 @@
 #   that clone's own scripts/update.sh brings in the commit under test. At the
 #   end the version stamped in the app is the tested commit, the app runs and
 #   writes its model line. It is the path of everyone who already has the app,
-#   and until 2026-12-22 no machine had ever run it.
+#   and until 2026-12-22 no machine had ever run it. Then the app becomes root's
+#   (`sudo chown -R root`), as another account of the Mac or a `sudo` install
+#   leaves it, and bash scripts/install.sh has to stop before compiling, naming
+#   root, with the app still running and its version unchanged.
 #
 # Both start from a Mac that has the Command Line Tools and nothing else, which
 # is enforced, not assumed: every step that runs a script of this project sees
@@ -49,10 +52,13 @@
 # - The bench (scripts/setup-bench.sh, with Homebrew and Python), a network
 #   that blocks Hugging Face, copying the model from another machine, and
 #   macOS 14.
-# - An app in /Applications that this user cannot replace, and two copies at
-#   once: scripts/test-install-scripts.py covers them with temporary folders,
+# - Most apps this user cannot replace: a /Applications without write with the
+#   app inside, a ~/Applications without write, an app of another account in
+#   ~/Applications, and update.sh stopping before its fetch. Two copies at once
+#   too. scripts/test-install-scripts.py covers them with temporary folders,
 #   and no runner here starts that way. Neither does an update of an app that
-#   lives in ~/Applications.
+#   lives in ~/Applications. The root-owned app above stands in for a second
+#   account: no runner has one.
 # - The commit under test installed from scratch into /Applications, the path
 #   of every new person with an administrator: macos-26 installs it into
 #   ~/Applications, and macos-15 installs the previous commit into
@@ -436,6 +442,59 @@ jobs:
       - name: Prove the app loaded the model
         run: bash "$RUNNER_TEMP/model-line.sh"
 
+      # The app as another account of the Mac, or `sudo bash scripts/install.sh`,
+      # leaves it: owned by root, so this user cannot write in it, inside a
+      # /Applications that accepts writing. Renaming such an app fails on macOS 15
+      # (2026-12-22), and install.sh has to stop before compiling, naming the
+      # owner, with the running app still the same process and the version in it
+      # unchanged. Last in this job: the app stays root's.
+      - name: Prove an app of another owner stops install.sh before compiling
+        if: matrix.scenario == 'update'
+        run: |
+          cd "$APP_REPO"
+          export PATH="$SYSTEM_PATH"
+          before_pid="$(pgrep -x NeverType || true)"
+          before_version="$(plutil -extract NeverTypeCommit raw -o - "$APP_PATH/Contents/Info.plist")"
+          echo "running as pid ${before_pid:-none}, version $before_version"
+          sudo chown -R root "$APP_PATH"
+          ls -ld "$APP_PATH"
+          if [ -w "$APP_PATH" ]; then
+            echo "::error::$(id -un) can still write in $APP_PATH"
+            exit 1
+          fi
+          code=0
+          out="$(bash scripts/install.sh 2>&1)" || code=$?
+          printf '%s\n' "$out"
+          wrong=()
+          if [ "$code" -eq 0 ]; then
+            wrong+=("install.sh exited 0")
+          fi
+          if ! grep -Fq "this user cannot write in it, and it belongs to root." <<<"$out"; then
+            wrong+=("the message does not say the app belongs to root")
+          fi
+          if grep -Fq "Compiling" <<<"$out"; then
+            wrong+=("it compiled before stopping")
+          fi
+          now_pid="$(pgrep -x NeverType || true)"
+          if [ -z "$before_pid" ] || [ "$now_pid" != "$before_pid" ]; then
+            wrong+=("the running NeverType is ${now_pid:-none}, and before it was ${before_pid:-none}")
+          fi
+          now_version="$(plutil -extract NeverTypeCommit raw -o - "$APP_PATH/Contents/Info.plist" || true)"
+          if [ "$now_version" != "$before_version" ]; then
+            wrong+=("the version in the app is ${now_version:-unreadable}, and before it was $before_version")
+          fi
+          hidden="$(find "$(dirname "$APP_PATH")" -maxdepth 1 -name '.NeverType-install.*')"
+          if [ -n "$hidden" ]; then
+            wrong+=("a hidden folder of the swap is beside the app: $hidden")
+          fi
+          if [ "${#wrong[@]}" -gt 0 ]; then
+            for item in "${wrong[@]}"; do
+              echo "::error::$item"
+            done
+            exit 1
+          fi
+          echo "install.sh stopped before compiling, exit $code; NeverType still runs as pid $now_pid, version $now_version"
+
       # Running the one command again is what anyone does to update without
       # update.sh, and it must not discover the old /Applications way: the app
       # stays in ~/Applications, where its Accessibility permission belongs.
@@ -456,6 +515,11 @@ jobs:
           export PATH="$SYSTEM_PATH"
           if [ ! -d "$APP_PATH" ] || [ -e "$OTHER_PATH" ]; then
             echo "::error::after the second run, $APP_PATH exists: $([ -d "$APP_PATH" ] && echo yes || echo no), $OTHER_PATH exists: $([ -e "$OTHER_PATH" ] && echo yes || echo no)"
+            exit 1
+          fi
+          hidden="$(find "$(dirname "$APP_PATH")" -maxdepth 1 -name '.NeverType-install.*')"
+          if [ -n "$hidden" ]; then
+            echo "::error::after the second run, a hidden folder of the swap stayed beside the app: $hidden"
             exit 1
           fi
           for _ in $(seq 1 20); do
@@ -493,7 +557,7 @@ jobs:
             if [ "$SCENARIO" = "no-admin" ]; then
               echo "A Mac without an administrator: with /Applications not writable, the one command, bash scripts/install.sh, on a Mac with the Command Line Tools and no Homebrew, cmake or Python setup, built the app with the pinned cmake package, downloaded the pinned model, installed it into ~/Applications and opened it; run again, it kept the app there and opened it again. A red step above says where that stopped."
             else
-              echo "The Mac of someone who updates: a clone of the previous commit installed into /Applications with the Command Line Tools and no Homebrew, cmake or Python setup, and that clone's scripts/update.sh brought in the commit under test, rebuilt, reinstalled in place and opened the app. A red step above says where that stopped."
+              echo "The Mac of someone who updates: a clone of the previous commit installed into /Applications with the Command Line Tools and no Homebrew, cmake or Python setup, and that clone's scripts/update.sh brought in the commit under test, rebuilt, reinstalled in place and opened the app. Then, with the app made root's, bash scripts/install.sh stopped before compiling, named root as the owner, and left the app running with its version unchanged. A red step above says where that stopped."
             fi
             echo
             echo "### What the app wrote"
@@ -511,7 +575,7 @@ jobs:
           - xcode-select --install: the runner already has the Command Line Tools, plus git and a full Xcode that only stops being the selected one. Any other tool the system already ships goes unproven too, such as /usr/bin/openssl, used by scripts/build-app.sh to make the signing certificate.
           - Metal speed: the GPU here is an Apple Paravirtual device.
           - The bench (scripts/setup-bench.sh, with Homebrew and Python), a network that blocks Hugging Face, copying the model from another machine, and macOS 14.
-          - An app in /Applications that this user cannot replace, two copies at once, and an update of an app that lives in ~/Applications: scripts/test-install-scripts.py covers them with temporary folders.
+          - Most apps this user cannot replace (a /Applications without write with the app inside, a ~/Applications without write, an app of another account in ~/Applications, update.sh stopping before its fetch), two copies at once, and an update of an app that lives in ~/Applications: scripts/test-install-scripts.py covers them with temporary folders. The root-owned app of the update job stands in for a second account, which no runner has.
           - The commit under test installed from scratch into /Applications, the path of every new person with an administrator: macos-26 installs it into ~/Applications, and macos-15 installs the previous commit into /Applications and then updates it.
           EOF
           } >> "$GITHUB_STEP_SUMMARY"

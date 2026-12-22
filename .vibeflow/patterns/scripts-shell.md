@@ -150,4 +150,7 @@ trap 'security lock-keychain "$KEYCHAIN" 2>/dev/null || true' EXIT
   prepara o novo ao lado, dentro da mesma pasta, e confere antes de parar ou
   apagar qualquer coisa; depois renomeia, e o `trap` de `EXIT` devolve o
   anterior ao lugar em toda saída antes do fim. Renomear dentro da mesma pasta
-  vale até para um app que este usuário não apaga, e mover para outra pasta não.
+  pede escrita na pasta e, no macOS 15, no próprio app: o `locate_app` para
+  antes com um app em que este usuário não escreve. Pastas de dentro que ele
+  não apaga não impedem a renomeação, e o anterior fica como sobra, com aviso
+  do caminho.

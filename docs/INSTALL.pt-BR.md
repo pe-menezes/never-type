@@ -28,7 +28,7 @@ abaixo, com o texto a dizer.
 | Disparar `xcode-select --install` e esperar | Qualquer coisa com `security list-keychains` |
 | Recompilar depois de falha de build | Apagar `~/Library/Keychains/nevertype-signing.keychain-db` |
 | Repetir um download interrompido | Escrever fora do repositório e de `~/Library/Application Support/NeverType/` |
-| Rodar `bash scripts/fetch-model.sh` para modelo ausente ou inválido | Trocar um app em `/Applications` quando este usuário não escreve lá |
+| Rodar `bash scripts/fetch-model.sh` para modelo ausente ou inválido | Trocar um app quando este usuário não escreve nele ou na pasta dele |
 | | Mudar o app entre `/Applications` e `~/Applications`, ou apagar uma cópia |
 | | Desativar verificação para fazer um passo passar |
 
@@ -118,14 +118,23 @@ faltar e diz em uma linha que ali não precisa de administrador. O
 
 App já instalado é trocado **onde está**, e nunca muda de pasta: o macOS prende
 a Acessibilidade ao app naquele lugar, e mudar obriga a dar a permissão de novo.
-Dois casos param antes de compilar, e os dois são **PARE E PERGUNTE**:
+App que este usuário não consegue trocar para tudo antes de compilar, nas duas
+pastas, e é **PARE E PERGUNTE**:
 
-- **O app está em `/Applications` e este usuário não escreve lá.** Nada é
-  tocado, e a mensagem dá as duas saídas: quem administra o Mac atualiza, ou
-  apaga `/Applications/NeverType.app`, e então `bash scripts/install.sh`
-  instala em `~/Applications` e a Acessibilidade é dada de novo para o app no
-  lugar novo. Qual das duas é decisão da pessoa.
-- O mesmo, com uma segunda cópia em `~/Applications`.
+- **Este usuário não escreve na pasta do app**, como `/Applications` num Mac
+  sem administrador.
+- **Este usuário não escreve no próprio app**, como num app que outra conta do
+  Mac instalou, ou num que um `sudo bash scripts/install.sh` deixou. Cada conta
+  assina o app com o certificado dela, então trocar o app tiraria a
+  Acessibilidade da conta a que ele pertence; no macOS 15 a renomeação também
+  falha.
+
+Nada é tocado, e a mensagem diz qual dos dois é, de quem é o app e as saídas:
+usar a versão que está lá, porque este usuário só precisa do modelo e
+`bash scripts/fetch-model.sh` o busca; atualizar pela conta a que ele pertence;
+ou quem administra o Mac o apaga, e então `bash scripts/install.sh` instala um
+novo e o macOS pode pedir a Acessibilidade de novo. Qual delas é decisão da
+pessoa. Com uma segunda cópia em `~/Applications`, a mensagem diz onde ela está.
 
 Com uma cópia em cada pasta e `/Applications` aceitando escrita, os scripts
 atualizam a de `/Applications` e dizem onde está a outra. Nenhum script a apaga.
@@ -302,9 +311,8 @@ Ele lê o commit instalado no app onde ele está, em `/Applications` ou
   descartar é decisão da pessoa, e descartar apaga trabalho dela.
 - **Pull que não é fast-forward.** A branch local divergiu da remota. Resolver
   isso sozinho pode perder commits dela. Pergunte.
-- **App em `/Applications` que este usuário não consegue trocar.** Ele para
-  antes do pull e de compilar, com as duas saídas de "Onde o app fica" acima.
-  Pergunte.
+- **App que este usuário não consegue trocar.** Ele para antes do `fetch`, do
+  pull e de compilar, com as saídas de "Onde o app fica" acima. Pergunte.
 
 Nos outros quatro a mensagem diz o que fazer: o diretório não é um clone git
 (clone e rode `build-app.sh` e `install.sh`); o clone não tem remoto; o `fetch`

@@ -85,10 +85,13 @@ address, SHA-256 and `/Applications` swapped, a temporary HOME (so
 `~/Applications` is temporary too), and stubs for `pgrep`, `pkill`, `open`,
 `codesign`, `security`, `defaults`, `ioreg` and `mktemp`, so they are safe on a
 Mac whose NeverType is in use. `rm`, `cp`, `mkdir` and `mv` go through a guard
-that refuses any path outside the test's folder. A script under test may name
-any of these only by its bare name, and may not change what the bare name finds:
-before it is copied, a script is refused if, outside a comment line, it has the
-full path of one of them anywhere (the one exception is the argument
+that refuses any path outside the test's folder, and any path with `..` as a
+part. The guard covers those four and nothing else: the `tar` extraction in
+`pinned-cmake.sh` writes past it, into a folder made by the `mktemp` stub under
+the test's `TMPDIR`. A script under test may name any of these only by its
+bare name, and may not change what the bare name finds: before it is copied, a
+script is refused if, outside a comment line, it has the full path of one of
+them anywhere (the one exception is the argument
 `-T /usr/bin/codesign` of `security import` in `build-app.sh`), assigns `PATH`,
 uses `command -p`, `env -i` or a login shell, or calls `killall`, `launchctl` or
 `osascript`.
@@ -96,8 +99,8 @@ uses `command -p`, `env -i` or a login shell, or calls `killall`, `launchctl` or
 Where the app lives, `/Applications` or `~/Applications`, is answered in one
 place, `scripts/app-location.sh`, which `install.sh`, `verify-install.sh` and
 `update.sh` all read. An installed app is replaced in its own folder and never
-moved, and no script deletes a second copy: Accessibility belongs to the app in
-that place.
+moved, or not at all when this user cannot write in it or in its folder, and no
+script deletes a second copy: Accessibility belongs to the app in that place.
 
 Outside version control and rebuildable: `models/` (empty for most people: it is
 where a model brought from another Mac goes, checked against the SHA-256 pinned

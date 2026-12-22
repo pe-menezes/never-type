@@ -44,26 +44,32 @@ find_installed_app() {
 # locate_app
 # Where install.sh and update.sh put the app, from the table:
 #
-#   in /Applications  in ~/Applications  /Applications writable  answer
-#   yes               no                 yes                     /Applications
-#   yes               no                 no                      stop
-#   no                yes                either                  ~/Applications
-#   yes               yes                yes                     /Applications, second copy named
-#   yes               yes                no                      stop
-#   no                no                 yes                     /Applications
-#   no                no                 no                      ~/Applications, made if missing
+#   installed in     this user writes in its folder and in it  answer
+#   /Applications    yes                                        /Applications, a second copy named
+#   /Applications    no                                         stop
+#   ~/Applications   yes                                        ~/Applications
+#   ~/Applications   no                                         stop
+#   nowhere                                                     /Applications when writable, else
+#                                                               ~/Applications, made if missing
+#
+# With a copy in each, the one in /Applications is the installed one.
+#
+# An app is replaced by renaming it inside its folder, which needs write
+# permission on the folder, and on macOS 15 on the app too: renaming an app
+# this user cannot write in failed there with "Permission denied", and worked
+# on macOS 26 (2026-12-22). It stops on both: such an app belongs to another
+# account of the Mac, or to root after a `sudo bash scripts/install.sh`, and
+# each account signs the app with its own certificate, so replacing it would
+# take Accessibility away from the account it belongs to.
 #
 # Sets APP_PATH, APP_FOLDER, APP_INSTALLED (yes or no) and APP_OTHER_COPY.
 # Returns 1 when the installed app is one this user cannot replace, with
-# APP_ERROR worded for the person and both ways out in it.
+# APP_ERROR worded for the person and every way out in it.
 locate_app() {
-  local user="$HOME/Applications"
+  local user="$HOME/Applications" reason="" owner="" place
   APP_ERROR=""
   find_installed_app
-  if [ -n "$APP_PATH" ]; then
-    APP_INSTALLED=yes
-    APP_FOLDER="$(dirname "$APP_PATH")"
-  else
+  if [ -z "$APP_PATH" ]; then
     APP_INSTALLED=no
     if [ -w "$SYSTEM_APPLICATIONS" ]; then
       APP_FOLDER="$SYSTEM_APPLICATIONS"
@@ -71,23 +77,44 @@ locate_app() {
       APP_FOLDER="$user"
     fi
     APP_PATH="$APP_FOLDER/$APP_BUNDLE"
+    return 0
   fi
-  if [ "$APP_FOLDER" = "$SYSTEM_APPLICATIONS" ] && [ "$APP_INSTALLED" = yes ] \
-      && [ ! -w "$SYSTEM_APPLICATIONS" ]; then
-    APP_ERROR="NeverType is installed at $APP_PATH, and this user cannot write in $SYSTEM_APPLICATIONS, so it cannot be replaced.
+  APP_INSTALLED=yes
+  APP_FOLDER="$(dirname "$APP_PATH")"
+  owner="$(stat -f%Su "$APP_PATH")"
+  if [ ! -w "$APP_FOLDER" ]; then
+    reason="this user cannot write in $APP_FOLDER"
+  elif [ ! -w "$APP_PATH" ]; then
+    reason="this user cannot write in it, and it belongs to $owner"
+  else
+    return 0
+  fi
+  # Where install.sh would install once the app is removed: the second copy
+  # is found then, and with no copy the folder follows the writing in
+  # /Applications.
+  if [ -n "$APP_OTHER_COPY" ] || [ ! -w "$SYSTEM_APPLICATIONS" ]; then
+    place="$user, which needs no administrator"
+  else
+    place="$SYSTEM_APPLICATIONS"
+  fi
+  APP_ERROR="NeverType is installed at $APP_PATH, and this user cannot replace it: $reason.
       Nothing was changed: the app that was installed, running or not, is as it was."
-    if [ -n "$APP_OTHER_COPY" ]; then
-      APP_ERROR="$APP_ERROR
+  if [ -n "$APP_OTHER_COPY" ]; then
+    APP_ERROR="$APP_ERROR
       A second copy is at $APP_OTHER_COPY; it stays untouched while the one in
       $SYSTEM_APPLICATIONS exists, because that is the one the scripts update."
-    fi
-    APP_ERROR="$APP_ERROR
-      Two ways out:
-        1. Someone who administers this Mac updates it there.
-        2. Someone who administers this Mac can remove $APP_PATH; then
-           bash scripts/install.sh installs into $user, which needs no administrator.
-           macOS asks for Accessibility again, for the app in its new place."
-    return 1
   fi
-  return 0
+  APP_ERROR="$APP_ERROR
+      What can be done:
+        - Use the version that is there: this user needs only the model, and
+          bash scripts/fetch-model.sh gets it."
+  if [ "$owner" != "$(id -un)" ]; then
+    APP_ERROR="$APP_ERROR
+        - Update it from the account it belongs to, $owner."
+  fi
+  APP_ERROR="$APP_ERROR
+        - Install a new one: someone who administers this Mac removes $APP_PATH; then
+          bash scripts/install.sh installs into $place. macOS may ask for
+          Accessibility again."
+  return 1
 }

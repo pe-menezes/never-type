@@ -28,7 +28,7 @@ and dictating the sentence that proves the installation. They are marked
 | Run `xcode-select --install` and wait | Anything involving `security list-keychains` |
 | Rebuild after a build failure | Deleting `~/Library/Keychains/nevertype-signing.keychain-db` |
 | Retry an interrupted download | Writing outside the repository and `~/Library/Application Support/NeverType/` |
-| Run `bash scripts/fetch-model.sh` for a missing or invalid model | Replacing an app in `/Applications` when this user cannot write there |
+| Run `bash scripts/fetch-model.sh` for a missing or invalid model | Replacing an app when this user cannot write in it or in its folder |
 | | Moving the app between `/Applications` and `~/Applications`, or deleting a copy |
 | | Disabling a check to make a step pass |
 
@@ -120,15 +120,24 @@ says in one line that it needs no administrator there. `verify-install.sh` and
 
 An app already installed is replaced **where it is**, and never moved: macOS
 ties Accessibility to the app in that place, and moving it means granting the
-permission again. Two cases stop before compiling, and both are a **STOP AND
-ASK**:
+permission again. An app this user cannot replace stops everything before
+compiling, in either folder, and it is a **STOP AND ASK**:
 
-- **The app is in `/Applications` and this user cannot write there.** Nothing
-  is touched, and the message gives the two ways out: someone who administers
-  the Mac updates it, or removes `/Applications/NeverType.app`, after which
-  `bash scripts/install.sh` installs into `~/Applications` and Accessibility is
-  granted again for the app in its new place. Which one is the person's call.
-- The same, with a second copy in `~/Applications`.
+- **This user cannot write in the app's folder**, as `/Applications` on a Mac
+  without an administrator.
+- **This user cannot write in the app itself**, as with an app another account
+  of the Mac installed, or one left by `sudo bash scripts/install.sh`. Each
+  account signs the app with its own certificate, so replacing it would take
+  Accessibility away from the account it belongs to; on macOS 15 the rename
+  fails as well.
+
+Nothing is touched, and the message says which of the two it is, who owns the
+app, and the ways out: use the version that is there, since this user needs
+only the model and `bash scripts/fetch-model.sh` gets it; update it from the
+account it belongs to; or someone who administers the Mac removes it, after
+which `bash scripts/install.sh` installs a new one and macOS may ask for
+Accessibility again. Which one is the person's call. With a second copy in
+`~/Applications`, the message names it too.
 
 With a copy in each folder and `/Applications` writable, the scripts update the
 one in `/Applications` and say where the other is. No script deletes it.
@@ -303,8 +312,8 @@ It reads the installed commit from the app where it is, in `/Applications` or
   discarding is the person's decision, and discarding deletes their work.
 - **A pull that is not a fast-forward.** The local branch diverged from the
   remote. Resolving that on your own can lose their commits. Ask.
-- **An app in `/Applications` that this user cannot replace.** It stops before
-  pulling and compiling, with the two ways out of "Where the app goes" above.
+- **An app that this user cannot replace.** It stops before fetching,
+  pulling and compiling, with the ways out of "Where the app goes" above.
   Ask.
 
 In the other four, the message says what to do: the directory is not a git clone

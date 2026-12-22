@@ -87,7 +87,7 @@ if [ -f "$model" ] && [ "$(head -c 4 "$model" | xxd -p)" = "$GGML_MAGIC_HEX" ] \
   ok "model present ($(( $(stat -f%z "$model") / 1048576 )) MB)"
 else
   bash "$REPO_ROOT/scripts/fetch-model.sh" || fail "the model did not come, so nothing was replaced:
-      the app that was installed, running or not, is as it was.
+      an app that was already installed, running or not, is as it was.
       Once the model is in place, run again: bash scripts/install.sh"
 fi
 
@@ -103,10 +103,12 @@ info "Installing into $DEST"
 #
 # Then two renames inside APP_FOLDER: whatever is at $DEST, folder or link,
 # moves aside under a hidden name, and the new app takes its place. A rename
-# inside one folder only needs write permission on that folder, so it works for
-# an app this user cannot delete; moving such an app into another folder fails
-# with "Permission denied" (measured 2026-12-22). A rename changes no bytes,
-# so the signature checked in the copy is the one in place.
+# needs write permission on the folder and, on macOS 15, on the app itself
+# (measured 2026-12-22), and locate_app stopped earlier without either.
+# Folders inside the app that this user cannot delete do not stop it: the
+# previous app then stays under its hidden name, and the warning says where.
+# A rename changes no bytes, so the signature checked in the copy is the one
+# in place.
 STAGE=""
 PREVIOUS=""
 
@@ -122,8 +124,8 @@ put_back() {
 
 # On every way out, a failure, Ctrl-C, a closed terminal or a kill, and once
 # after the swap: the previous app goes back, or is deleted once the new one is
-# in place, and the hidden folder goes. Only a previous app this user cannot
-# delete stays, and the warning says where.
+# in place, and the hidden folder goes. Only a previous app with something
+# inside that this user cannot delete stays, and the warning says where.
 finish_swap() {
   put_back || true
   if [ -n "$PREVIOUS" ] && { [ -e "$PREVIOUS" ] || [ -L "$PREVIOUS" ]; } \
@@ -139,7 +141,7 @@ finish_swap() {
 }
 trap finish_swap EXIT
 
-nothing_replaced="Nothing was replaced: the app that was installed, running or not, is as it was."
+nothing_replaced="Nothing was replaced: an app that was already installed, running or not, is as it was."
 mkdir -p "$APP_FOLDER" && STAGE="$(mktemp -d "$APP_FOLDER/.NeverType-install.XXXXXXXXXX")" \
   || fail "cannot write in $APP_FOLDER, so the new app could not be prepared there.
       $nothing_replaced

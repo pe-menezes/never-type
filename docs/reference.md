@@ -639,8 +639,9 @@ for Accessibility again. The app is installed in `/Applications`, or in
 where it was installed: the fixed path and the stable signature together keep
 Accessibility alive across rebuilds. `scripts/app-location.sh` is the one place
 the three install scripts read that path from, and an app that is already
-installed is always replaced in its own folder, never moved
-(`.vibeflow/decisions.md`, 2026-12-22).
+installed is replaced in its own folder, never moved, or not at all when this
+user cannot write in it or in its folder (`.vibeflow/decisions.md`,
+2026-12-22).
 
 ## How it works
 
