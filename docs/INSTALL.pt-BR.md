@@ -144,9 +144,10 @@ atualizam a de `/Applications` e dizem onde está a outra. Nenhum script a apaga
 
 São 547 MB e ele **não vem no app**. O `install.sh` o busca com o
 `scripts/fetch-model.sh`, que usa, nesta ordem: o modelo já instalado, uma cópia
-em `models/` ou um download do Hugging Face. Cada um precisa ter o SHA-256
-fixado no script, e o download vai para um arquivo temporário que só substitui
-alguma coisa depois de conferido.
+em `models/`, um download do Hugging Face ou, quando o Hugging Face não atende,
+uma montagem no próprio Mac a partir do original da OpenAI. Cada um precisa ter
+o SHA-256 fixado no script, e o download ou a montagem vai para um arquivo
+temporário que só substitui alguma coisa depois de conferido.
 
 Modelo já instalado que o app aceita (magic do ggml e pelo menos 400 MB) fica
 como está: o `install.sh` não baixa de novo nem compara checksum, então uma
@@ -154,40 +155,46 @@ atualização nunca mexe nele.
 
 Se o modelo não vem, o `install.sh` para **antes** de encerrar o app que está
 rodando e antes de trocar o instalado, e diz que nada foi trocado. A mensagem
-do `fetch-model.sh` logo acima diz qual das duas coisas houve: o download não
-terminou (com o motivo do curl), ou veio outra coisa no lugar do modelo (com o
-tamanho).
+do `fetch-model.sh` logo acima diz o que houve, com o motivo do curl ou o
+tamanho do que veio, e termina no que fazer em seguida.
 
 ### Se a rede bloquear o download
 
 Acontece em rede corporativa, e o Hugging Face costuma estar na lista de
-bloqueio. O sintoma clássico não é erro de conexão: é uma **página HTML de erro
-salva com nome de modelo**, que o `fetch-model.sh` recusa pelo checksum, dizendo
-quantos bytes vieram. Há duas saídas:
+bloqueio. O sintoma pode ser erro de conexão, erro HTTP, certificado em que o
+Mac não confia, ou uma **página HTML de erro salva com nome de modelo**, sem
+erro nenhum junto; essa página o `fetch-model.sh` recusa pelo checksum.
 
-1. **Trazer o modelo de outro Mac.** Copie só o `.bin` para `models/` no
-   repositório, nunca direto no destino, e rode o instalador de novo:
+**O instalador resolve sozinho.** Em qualquer desses casos o `fetch-model.sh`
+diz em uma linha por que o Hugging Face não entregou o modelo e o monta no Mac a
+partir do original da OpenAI, cujo CDN raramente é bloqueado. Isso baixa
+**1,6 GB** (o checkpoint original) em vez de 547 MB, mais 7 MB do repositório
+`openai/whisper` num commit fixado, buscado por causa de dois arquivos pequenos
+dele, e a conversão leva cerca de meio minuto. Não precisa de nada além das
+Command Line Tools: a conversão é o `scripts/convert-checkpoint.py`, com o
+Python que vem com elas e a biblioteca ggml que o `install.sh` acabou de
+compilar. O resultado precisa ter o mesmo SHA-256 fixado do arquivo que o
+Hugging Face publica, e tem. O original é apagado depois que o modelo está no
+lugar; um que já esteja em `~/.cache/whisper/` e confira é usado e fica onde
+está.
 
-   ```bash
-   mkdir -p models
-   cp /caminho/do/ggml-large-v3-turbo-q5_0.bin models/
-   bash scripts/install.sh
-   ```
+Se o download **começou** e a conexão caiu, a rede não bloqueia o Hugging Face,
+e o script para sem baixar o 1,6 GB: rode o instalador de novo. Se cair de novo
+do mesmo jeito, como faz um proxy com limite de tamanho por arquivo, traga o
+`.bin` de outro Mac, como abaixo.
 
-   O `fetch-model.sh` só o instala se o SHA-256 for o fixado; arquivo com outros
-   bytes fica onde está, e o script segue para o download.
-2. **Construir do original da OpenAI**, cujo CDN raramente é bloqueado:
+**A única saída manual**, quando o CDN da OpenAI também está bloqueado: trazer
+o modelo de outro Mac. Copie só o `.bin` para `models/` no repositório, nunca
+direto no destino, e rode o instalador de novo:
 
-   ```bash
-   bash scripts/setup-bench.sh
-   bash scripts/install.sh
-   ```
+```bash
+mkdir -p models
+cp /caminho/do/ggml-large-v3-turbo-q5_0.bin models/
+bash scripts/install.sh
+```
 
-   O `setup-bench.sh` é a bancada de modelos: exige **Homebrew** (instala o
-   `whisper.cpp` por ele) e **python3** (um venv com torch em `.cache/`), e
-   converte **três** modelos. Instalar o Homebrew é decisão da pessoa.
-   **Pergunte**. A conversão dá exatamente os bytes que o Hugging Face publica,
-   então o checksum fixado aceita.
+O `fetch-model.sh` só o instala se o SHA-256 for o fixado; arquivo com outros
+bytes fica onde está, e o script segue para o download.
 
 O download do `cmake` pode falhar sozinho: ele é uma release do GitHub, e o
 download de uma release vai para outro endereço do GitHub, diferente daquele de
@@ -328,6 +335,13 @@ Depois de atualizar, o teste continua sendo o mesmo: **ditar uma frase.**
 
 A versão instalada também aparece no menu da bandeja, em "Version:", com o Option
 segurado na hora de abrir o menu.
+
+**Instalou antes de 22/12/2026?** Aquela instalação deixou perto de 5 GB que o
+app não usa: `models/` (1,2 GB) e `.cache/venv` (700 MB) no clone, e
+`~/.cache/whisper` (3,4 GB). O app carrega só o que está em
+`~/Library/Application Support/NeverType/models`. Podem sair, menos para quem
+usa a bancada (`models/` e `~/.cache/whisper`) ou o pacote `whisper` da OpenAI,
+dono daquela última pasta. Apagar é decisão da pessoa: pergunte.
 
 ## Como usar
 

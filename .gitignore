@@ -3,7 +3,7 @@
 fixtures/*
 !fixtures/README.md
 
-# Modelos Whisper: centenas de MB, baixados por scripts/setup-bench.sh
+# Modelos Whisper: centenas de MB, trazidos de outro Mac ou montados por scripts/setup-bench.sh
 models/
 
 # Saída bruta da bancada

@@ -359,6 +359,12 @@ exec /usr/bin/mktemp "$@"''')
         target = self.copy('fetch-model.sh')
         self.assertEqual(swap(target, PINNED_MODEL_URL, url), 1)
         self.assertEqual(swap(target, PINNED_MODEL_SHA256, FIXTURE_SHA256), 1)
+        # The original too, though these copies stop before the fourth step: an
+        # edit that moved its download earlier would pull 1.6 GB from OpenAI's
+        # CDN on the machine running the tests.
+        self.assertEqual(swap(target, FetchModelTests.PINNED_ORIGINAL_URL, refused_url()), 1)
+        remote = re.findall(r'https?://(?!127\.0\.0\.1[:/])[^\s"]*', target.read_text())
+        self.assertEqual(remote, [], 'the copy would download from the internet')
         return target
 
     def copy_with_applications(self, name):
@@ -483,7 +489,170 @@ echo new > "$root/build/NeverType.app/Contents/marker"''')
 
 
 class FetchModelTests(ScriptCase):
-    """scripts/fetch-model.sh: only the pinned bytes reach the app's model folder."""
+    """scripts/fetch-model.sh: the installed model, models/, Hugging Face and,
+    when Hugging Face is out of reach, OpenAI's original converted on this Mac.
+
+    For the last one the copy gets, besides the swaps above, the original's
+    address and sha256 pointed at a small checkpoint this test writes, the
+    openai/whisper assets pointed at a local repository, a vendor/ whose
+    libggml-base.a is the stand-in library of test-convert-checkpoint.py,
+    compiled here, and the model's sha256 swapped for what that library makes
+    of the checkpoint. `df` is a stub too, so the free space is the test's."""
+
+    PINNED_ORIGINAL_SHA256 = 'aff26ae408abcba5fbf8813c21e62b0941638c5f6eebfb145be0c9839262a19a'
+    PINNED_ORIGINAL_URL = ('https://openaipublic.azureedge.net/main/whisper/models/'
+                           + PINNED_ORIGINAL_SHA256 + '/large-v3-turbo.pt')
+    PINNED_ASSETS_URL = 'https://github.com/openai/whisper.git'
+    PINNED_ASSETS_COMMIT = '5f86d1d86363843179951550570367b37c5d6f78'
+    ORIGINAL_ROUTE = '/openai/large-v3-turbo.pt'
+    _fixtures = None
+
+    @classmethod
+    def fixtures(cls):
+        if cls._fixtures is None:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location(
+                'converter_fixtures', str(SCRIPTS / 'test-convert-checkpoint.py'))
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            cls._fixtures = module
+        return cls._fixtures
+
+    # --- the way to OpenAI's original ----------------------------------------
+
+    def prepare_original(self, vendor=True):
+        """Everything the fourth source needs, served or written locally."""
+        fixtures = self.fixtures()
+        self.original_pt = fixtures.write_checkpoint(self.root / 'original.pt')
+        self.original = self.original_pt.read_bytes()
+        self.original_sha = hashlib.sha256(self.original).hexdigest()
+        self.built = fixtures.expected_model('q5_0')
+        self.built_sha = hashlib.sha256(self.built).hexdigest()
+        self.server.routes[self.ORIGINAL_ROUTE] = ('body', 200, self.original, 'application/octet-stream')
+        if vendor:
+            lib = self.repo / 'vendor/whisper/lib'
+            archive = fixtures.build_static_library(lib)
+            for leftover in ('fake-ggml.c', 'fake-ggml.o'):
+                (lib / leftover).unlink()
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            (self.repo / 'vendor/whisper/MANIFEST').write_text(
+                '%s  ./libggml-base.a\n%s  ./libwhisper.a\n' % (digest, '0' * 64))
+        self.df_available(10 * 1024 * 1024)
+        # One volume, unless STUB_STATE/df-other names a folder (first line)
+        # and its free space (second): a path that leads into it, through a
+        # link too, as the real df follows one, is on a volume of its own.
+        write_executable(self.stubs / 'df', '''
+printf "%s\\n" "df $*" >> "$STUB_LOG"
+echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+for last; do :; done
+where="$(cd "$last" 2>/dev/null && pwd -P)"
+if [ -f "$STUB_STATE/df-other" ]; then
+  { IFS= read -r other; IFS= read -r other_kb; } < "$STUB_STATE/df-other"
+  case "$where/" in
+    "$other"/*) echo "/dev/disk8 999999999 1 $other_kb 1% /Volumes/Other"; exit 0 ;;
+  esac
+fi
+echo "/dev/disk9 999999999 1 $(cat "$STUB_STATE/df-available") 1% /"''')
+        origin = self.root / 'openai-whisper'
+        self.assets_origin = origin
+        if origin.exists():
+            return
+        fixtures.write_assets(origin / 'whisper/assets')
+        identity = dict(self.env, GIT_AUTHOR_NAME='Test', GIT_AUTHOR_EMAIL='test@example.invalid',
+                        GIT_COMMITTER_NAME='Test', GIT_COMMITTER_EMAIL='test@example.invalid')
+        for args in (['init', '-q'], ['add', '.'], ['commit', '-qm', 'assets']):
+            subprocess.run(['git', '-C', str(origin)] + args, env=identity, check=True,
+                           capture_output=True)
+        self.assets_commit = subprocess.run(['git', '-C', str(origin), 'rev-parse', 'HEAD'],
+                                            env=identity, check=True, capture_output=True,
+                                            text=True).stdout.strip()
+
+    def df_available(self, kilobytes):
+        (self.state / 'df-available').write_text('%d\n' % kilobytes)
+
+    def copy_blocked(self, url, model_sha=None, original_url=None, assets_url=None):
+        target = self.copy('fetch-model.sh')
+        self.assertEqual(swap(target, PINNED_MODEL_URL, url), 1)
+        self.assertEqual(swap(target, PINNED_MODEL_SHA256, model_sha or self.built_sha), 1)
+        self.assertEqual(swap(target, self.PINNED_ORIGINAL_URL,
+                              original_url or self.server.base + self.ORIGINAL_ROUTE), 1)
+        self.assertEqual(swap(target, self.PINNED_ORIGINAL_SHA256, self.original_sha), 1)
+        library = self.copy('model-artifacts.sh')
+        self.assertEqual(swap(library, self.PINNED_ASSETS_URL, assets_url or str(self.assets_origin)), 1)
+        self.assertEqual(swap(library, self.PINNED_ASSETS_COMMIT, self.assets_commit), 1)
+        self.copy('convert-checkpoint.py')
+        return target
+
+    def run_blocked(self):
+        resolved = subprocess.run([BASH, '-c', 'command -v df'], env=self.env,
+                                  capture_output=True, text=True).stdout.strip()
+        self.assertEqual(resolved, str(self.stubs / 'df'), 'the free space would be the real one')
+        return self.run_script('fetch-model.sh')
+
+    def original_hits(self):
+        return [hit for hit in self.server.hits if hit == self.ORIGINAL_ROUTE]
+
+    def assert_failed_cleanly(self, code, out, previous, kept_original=False, run_again=False):
+        """Every failure: the installed model stays, no temporary is left, and
+        the message ends with the way out that is left. A connection that
+        dropped after the model started is no blocked network, so there the
+        message says to run again first, and only then, if it drops the same
+        way again, as a size limit on a proxy does, brings in the other Mac."""
+        self.assertNotEqual(code, 0, out)
+        if previous is None:
+            self.assertFalse(self.dest.exists(), out)
+            self.assertEqual(self.leftovers(self.model_dir), [], 'a temporary stayed')
+        else:
+            self.assertEqual(self.dest.read_bytes(), previous)
+            self.assertEqual(self.leftovers(self.model_dir), [MODEL_NAME], 'a temporary stayed')
+        self.assertEqual(self.leftovers(self.tmpdir), [], 'a temporary stayed in TMPDIR')
+        cache = set(self.leftovers(self.repo / '.cache')) - {'whisper-repo'}
+        self.assertEqual(cache, {'large-v3-turbo.pt'} if kept_original else set(), out)
+        tail = last_error(out).rstrip()
+        self.assertNotIn('setup-bench', tail)
+        if run_again:
+            self.assertNotIn('The way out that is left', tail)
+            again = tail.find('Run bash scripts/fetch-model.sh again')
+            same_way = tail.find('If it drops the same way again')
+            other_mac = tail.find('another Mac')
+            self.assertTrue(0 <= again < same_way < other_mac, tail)
+            self.assertIn('models/', tail[other_mac:])
+            self.assertTrue(tail.endswith('only the .bin is needed'), tail)
+            return
+        self.assertIn('another Mac', tail)
+        self.assertIn('models/', tail)
+        self.assertTrue(tail.endswith('only the .bin is needed'), tail)
+
+    def assert_built_and_clean(self, code, out):
+        self.assertEqual(code, 0, out)
+        self.assertEqual(hashlib.sha256(self.dest.read_bytes()).hexdigest(), self.built_sha)
+        self.assertEqual(self.leftovers(self.model_dir), [MODEL_NAME], 'a temporary stayed')
+        self.assertEqual(self.leftovers(self.tmpdir), [], 'a temporary stayed in TMPDIR')
+        self.assertEqual(self.leftovers(self.repo / '.cache'), ['whisper-repo'],
+                         'the downloaded original or a temporary stayed')
+
+    def tls_url(self):
+        """An HTTPS address with a certificate this Mac does not trust."""
+        import ssl
+        key, cert = self.root / 'tls.key', self.root / 'tls.pem'
+        subprocess.run(['/usr/bin/openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+                        '-keyout', str(key), '-out', str(cert), '-subj', '/CN=127.0.0.1',
+                        '-days', '1'], check=True, capture_output=True)
+        httpd = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        httpd.daemon_threads = True
+        httpd.handle_error = lambda request, address: None
+        httpd.routes = {'/model': ('body', 200, FIXTURE, 'application/octet-stream')}
+        httpd.hits = []
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(str(cert), str(key))
+        httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        return 'https://127.0.0.1:%d/model' % httpd.server_address[1]
+
+    # --- the first three sources, as before ----------------------------------
 
     def test_installed_model_with_the_pinned_sha256_is_kept_without_network(self):
         self.copy_fetch_model(self.server.base + '/model')
@@ -538,17 +707,20 @@ class FetchModelTests(ScriptCase):
         self.assertIn('already installed', out)
         self.assertEqual(self.server.hits, ['/resolve', '/cdn/model'])
 
-    def test_every_failure_keeps_the_installed_model_and_names_what_happened(self):
+    def test_every_hugging_face_failure_names_what_happened_and_keeps_the_installed_model(self):
+        """Without vendor/, as in a copy that never compiled: every answer
+        that sends to the original stops at the cheap check, and the cut one
+        stops before it."""
         cases = {
-            # name: (route or None for a refused connection, kind, words in the reason)
-            'refused': (None, 'not downloaded', 'Failed to connect'),
-            'forbidden': (('body', 403, b'Forbidden\n', 'text/plain'), 'not downloaded', 'returned error: 403'),
-            'cut': (('cut', FIXTURE), 'not downloaded', 'transfer closed'),
-            'html with 200': (('body', 200, HTML_PAGE, 'text/html'), 'something else', '%d bytes' % len(HTML_PAGE)),
-            'wrong bytes': (('body', 200, LOOKALIKE, 'application/octet-stream'), 'something else',
+            # name: (route or None for a refused connection, words in the output)
+            'refused': (None, 'Failed to connect'),
+            'forbidden': (('body', 403, b'Forbidden\n', 'text/plain'), 'returned error: 403'),
+            'html with 200': (('body', 200, HTML_PAGE, 'text/html'), '%d bytes' % len(HTML_PAGE)),
+            'wrong bytes': (('body', 200, LOOKALIKE, 'application/octet-stream'),
                             '%d bytes' % len(LOOKALIKE)),
+            'cut': (('cut', FIXTURE), 'transfer closed'),
         }
-        for name, (route, kind, reason) in cases.items():
+        for name, (route, reason) in cases.items():
             for previous in (b'previous installation', None):
                 with self.subTest(name=name, previous=previous is not None):
                     if self.dest.exists():
@@ -562,24 +734,236 @@ class FetchModelTests(ScriptCase):
                         self.server.routes['/model'] = route
                     self.copy_fetch_model(url)
                     code, out = self.run_script('fetch-model.sh')
-                    self.assertNotEqual(code, 0, out)
-                    if previous is None:
-                        self.assertFalse(self.dest.exists(), out)
-                        self.assertEqual(self.leftovers(self.model_dir), [], 'a temporary stayed')
+                    self.assert_failed_cleanly(code, out, previous, run_again=name == 'cut')
+                    self.assertIn(reason, out)
+                    if name == 'cut':
+                        self.assertIn('does not block Hugging Face', out)
+                        self.assertNotIn('vendor/', out)
                     else:
-                        self.assertEqual(self.dest.read_bytes(), previous)
-                        self.assertEqual(self.leftovers(self.model_dir), [MODEL_NAME], 'a temporary stayed')
-                    if kind == 'not downloaded':
-                        self.assertIn('could not download the model', out)
-                        self.assertNotIn('not the model', out)
-                    else:
-                        self.assertIn('not the model', out)
-                        self.assertNotIn('could not download the model', out)
+                        self.assertIn('bash scripts/install.sh', last_error(out))
+                        self.assertIn('vendor/', last_error(out))
+
+    # --- the fourth source: OpenAI's original --------------------------------
+
+    def test_hugging_face_out_of_reach_builds_the_model_from_the_original(self):
+        self.prepare_original()
+        cases = {
+            # name: (address, route, the reason in the one line)
+            'refused': (refused_url(), None, 'Failed to connect'),
+            'forbidden': (self.server.base + '/model', ('body', 403, b'Forbidden\n', 'text/plain'),
+                          'returned error: 403'),
+            'certificate': (self.tls_url(), None, 'certificate'),
+            'html with 200': (self.server.base + '/model', ('body', 200, HTML_PAGE, 'text/html'),
+                              '%d bytes' % len(HTML_PAGE)),
+            'wrong bytes': (self.server.base + '/model',
+                            ('body', 200, LOOKALIKE, 'application/octet-stream'),
+                            '%d bytes' % len(LOOKALIKE)),
+        }
+        for name, (url, route, reason) in cases.items():
+            with self.subTest(name=name):
+                if self.dest.exists():
+                    self.dest.unlink()
+                self.server.routes.pop('/model', None)
+                if route is not None:
+                    self.server.routes['/model'] = route
+                self.server.hits.clear()
+                self.copy_blocked(url)
+                code, out = self.run_blocked()
+                self.assert_built_and_clean(code, out)
+                line = [l for l in out.splitlines() if 'Hugging Face' in l]
+                self.assertEqual(len(line), 1, out)
+                self.assertIn(reason, line[0])
+                self.assertIn("OpenAI's original", line[0])
+                self.assertIn('1.6 GB', line[0])
+                self.assertEqual(self.original_hits(), [self.ORIGINAL_ROUTE])
+
+    def test_a_download_cut_halfway_stops_without_the_original(self):
+        self.prepare_original()
+        self.server.routes['/model'] = ('cut', FIXTURE)
+        self.dest.parent.mkdir(parents=True)
+        self.dest.write_bytes(b'previous installation')
+        self.copy_blocked(self.server.base + '/model')
+        code, out = self.run_blocked()
+        self.assert_failed_cleanly(code, out, b'previous installation', run_again=True)
+        self.assertEqual(self.original_hits(), [], 'the 1.6 GB original came down')
+        self.assertIn('transfer closed', out)
+        self.assertIn('does not block Hugging Face', out)
+        self.assertIn('run bash scripts/fetch-model.sh again', out)
+        self.assertNotIn('1.6 GB', out)
+
+    def test_every_cheap_failure_comes_before_the_large_download(self):
+        def no_vendor():
+            shutil.rmtree(self.repo / 'vendor')
+
+        def other_library():
+            (self.repo / 'vendor/whisper/lib/libggml-base.a').write_bytes(b'!<arch>\nother\n')
+
+        def no_manifest_line():
+            (self.repo / 'vendor/whisper/MANIFEST').write_text('%s  ./libwhisper.a\n' % ('0' * 64))
+
+        def little_space():
+            # 2 GB free, where the original and the model take 2.04 GB.
+            self.df_available(2 * 1024 * 1024)
+
+        def unwritable_cache(original_on_this_mac):
+            # As one left by a run under sudo. With the original already in
+            # ~/.cache/whisper/ the folder still has to take the two assets.
+            def prepare():
+                cache = self.repo / '.cache'
+                cache.mkdir()
+                cache.chmod(0o555)
+                self.addCleanup(cache.chmod, 0o755)
+                self.assertFalse(os.access(cache, os.W_OK), 'the folder still accepts writing')
+                if original_on_this_mac:
+                    user_cache = self.home / '.cache/whisper/large-v3-turbo.pt'
+                    user_cache.parent.mkdir(parents=True, exist_ok=True)
+                    user_cache.write_bytes(self.original)
+            return prepare
+
+        cases = {
+            'a .cache/ this user cannot write': (unwritable_cache(False), None, 'Nothing was downloaded'),
+            'a .cache/ this user cannot write, with the original on this Mac': (
+                unwritable_cache(True), None, 'Nothing was downloaded'),
+            'no vendor/': (no_vendor, None, 'bash scripts/install.sh'),
+            'a library the manifest does not list': (other_library, None, 'MANIFEST'),
+            'a manifest without the library': (no_manifest_line, None, 'MANIFEST'),
+            'not enough space': (little_space, None, 'free'),
+            'assets out of reach': (None, str(self.root / 'nowhere'), 'openai/whisper'),
+        }
+        for name, (prepare, assets_url, words) in cases.items():
+            for previous in (b'previous installation', None):
+                with self.subTest(name=name, previous=previous is not None):
+                    self.prepare_original()
+                    cache = self.repo / '.cache'
+                    if cache.exists():
+                        cache.chmod(0o755)
+                    shutil.rmtree(cache, ignore_errors=True)
+                    user_cache = self.home / '.cache/whisper/large-v3-turbo.pt'
+                    if user_cache.exists():
+                        user_cache.unlink()
+                    if prepare is not None:
+                        prepare()
+                    if self.dest.exists():
+                        self.dest.unlink()
+                    if previous is not None:
+                        self.dest.parent.mkdir(parents=True, exist_ok=True)
+                        self.dest.write_bytes(previous)
+                    self.server.hits.clear()
+                    self.copy_blocked(refused_url(), assets_url=assets_url)
+                    code, out = self.run_blocked()
+                    self.assert_failed_cleanly(code, out, previous)
+                    self.assertEqual(self.original_hits(), [], name)
                     tail = last_error(out)
-                    self.assertIn(reason, tail)
-                    self.assertIn('models/', tail)
-                    self.assertIn('bash scripts/setup-bench.sh', tail)
-                    self.assertIn('Homebrew', tail)
+                    self.assertIn(words, tail)
+                    if name.startswith('a .cache/'):
+                        self.assertIn(str(cache), tail)
+                        self.assertFalse((cache / 'whisper-repo').exists(), 'the assets were fetched')
+
+    def test_an_original_already_on_this_mac_is_used_and_left_where_it_is(self):
+        self.prepare_original()
+        user_cache = self.home / '.cache/whisper/large-v3-turbo.pt'
+        user_cache.parent.mkdir(parents=True)
+        user_cache.write_bytes(self.original)
+        self.copy_blocked(refused_url())
+        code, out = self.run_blocked()
+        self.assert_built_and_clean(code, out)
+        self.assertEqual(self.original_hits(), [])
+        self.assertEqual(user_cache.read_bytes(), self.original)
+        self.assertNotIn('1.6 GB', out)
+
+    def test_an_original_on_this_mac_with_other_bytes_is_left_alone_and_downloaded(self):
+        self.prepare_original()
+        user_cache = self.home / '.cache/whisper/large-v3-turbo.pt'
+        user_cache.parent.mkdir(parents=True)
+        user_cache.write_bytes(b'someone else\'s file')
+        self.copy_blocked(refused_url())
+        code, out = self.run_blocked()
+        self.assert_built_and_clean(code, out)
+        self.assertEqual(self.original_hits(), [self.ORIGINAL_ROUTE])
+        self.assertEqual(user_cache.read_bytes(), b'someone else\'s file')
+
+    def test_a_good_original_outlives_a_later_failure_and_serves_the_next_run(self):
+        self.prepare_original()
+        self.dest.parent.mkdir(parents=True)
+        self.dest.write_bytes(b'previous installation')
+        # The pin names other bytes: the model built is refused after the
+        # original came down and checked out.
+        self.copy_blocked(refused_url(), model_sha='1' * 64)
+        code, out = self.run_blocked()
+        self.assert_failed_cleanly(code, out, b'previous installation', kept_original=True)
+        self.assertIn('pinned sha256', last_error(out))
+        self.assertEqual(self.original_hits(), [self.ORIGINAL_ROUTE])
+        self.copy_blocked(refused_url())
+        code, out = self.run_blocked()
+        self.assert_built_and_clean(code, out)
+        self.assertEqual(self.original_hits(), [self.ORIGINAL_ROUTE], 'downloaded twice')
+
+    def test_an_original_that_does_not_check_out_goes(self):
+        self.prepare_original()
+        cases = {
+            # name: (left from an earlier run, what the address serves, words)
+            'downloaded': (False, ('body', 200, self.original[:-1] + b'!', 'application/octet-stream'),
+                           'not the checkpoint'),
+            'left from before': (True, ('body', 200, self.original, 'application/octet-stream'), None),
+            'left from before, and the download fails': (
+                True, ('body', 403, b'Forbidden\n', 'text/plain'), 'returned error: 403'),
+        }
+        for name, (stale, route, words) in cases.items():
+            with self.subTest(name=name):
+                if self.dest.exists():
+                    self.dest.unlink()
+                shutil.rmtree(self.repo / '.cache', ignore_errors=True)
+                self.server.hits.clear()
+                if stale:
+                    left = self.repo / '.cache/large-v3-turbo.pt'
+                    left.parent.mkdir(parents=True)
+                    left.write_bytes(self.original[:100])
+                self.server.routes[self.ORIGINAL_ROUTE] = route
+                self.copy_blocked(refused_url())
+                code, out = self.run_blocked()
+                if words is None:
+                    self.assert_built_and_clean(code, out)
+                else:
+                    self.assert_failed_cleanly(code, out, None)
+                    self.assertIn(words, last_error(out))
+                self.assertEqual(self.original_hits(), [self.ORIGINAL_ROUTE])
+
+    def test_every_late_failure_keeps_the_installed_model_and_leaves_nothing(self):
+        def not_a_checkpoint():
+            # Right sha256 for bytes the converter cannot read.
+            self.original = b'PK\x03\x04 not a checkpoint'
+            self.original_sha = hashlib.sha256(self.original).hexdigest()
+            self.server.routes[self.ORIGINAL_ROUTE] = ('body', 200, self.original,
+                                                       'application/octet-stream')
+
+        cases = {
+            # name: (prepare, original address, words, the original stays)
+            'the original refused': (None, refused_url(), 'Failed to connect', False),
+            'the original forbidden': (
+                lambda: self.server.routes.update(
+                    {self.ORIGINAL_ROUTE: ('body', 403, b'Forbidden\n', 'text/plain')}),
+                None, 'returned error: 403', False),
+            'the original cut': (
+                lambda: self.server.routes.update({self.ORIGINAL_ROUTE: ('cut', self.original)}),
+                None, 'transfer closed', False),
+            'a conversion that fails': (not_a_checkpoint, None, 'could not build', True),
+        }
+        for name, (prepare, original_url, words, kept) in cases.items():
+            for previous in (b'previous installation', None):
+                with self.subTest(name=name, previous=previous is not None):
+                    self.prepare_original()
+                    shutil.rmtree(self.repo / '.cache', ignore_errors=True)
+                    if prepare is not None:
+                        prepare()
+                    if self.dest.exists():
+                        self.dest.unlink()
+                    if previous is not None:
+                        self.dest.parent.mkdir(parents=True, exist_ok=True)
+                        self.dest.write_bytes(previous)
+                    self.copy_blocked(refused_url(), original_url=original_url)
+                    code, out = self.run_blocked()
+                    self.assert_failed_cleanly(code, out, previous, kept_original=kept)
+                    self.assertIn(words, last_error(out))
 
 
 class InstallTests(ScriptCase):

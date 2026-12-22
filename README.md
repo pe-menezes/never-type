@@ -60,10 +60,11 @@ cd never-type
 bash scripts/install.sh  # builds, downloads the model, installs and opens the app
 ```
 
-The first run takes a few minutes. If your network blocks the model download,
-or you already have the model file, the
-[installation guide](docs/INSTALL.md#if-the-network-blocks-the-download)
-explains the two ways out.
+The first run takes a few minutes. If your network blocks Hugging Face, the
+installer builds the model on the Mac from OpenAI's original, a 1.6 GB
+download; if OpenAI's CDN is blocked too, or you already have the model file,
+the [installation guide](docs/INSTALL.md#if-the-network-blocks-the-download)
+explains how to bring it from another Mac.
 
 Grant **Microphone** and **Accessibility** when macOS asks, then dictate into a
 text field to verify the installation. The [installation guide](docs/INSTALL.md)

@@ -102,20 +102,23 @@ patterns:
 | `Sources/NeverType/TriggerCapturePanel.swift` | O painel que espera a próxima tecla ou botão: os dois monitores, a linha de status, a dica de 5 s |
 | `scripts/build-app.sh` | Compila o whisper estático, monta o bundle, assina com identidade estável |
 | `scripts/pinned-cmake.sh` | Só funções: o `cmake` do PATH, ou o pacote da Kitware fixado por sha256 |
-| `scripts/fetch-model.sh` | Põe o modelo no lugar: o instalado, o de `models/` ou o download, sempre com o sha256 fixado |
-| `scripts/setup-bench.sh` | Constrói os modelos da bancada a partir do CDN da OpenAI; é também a saída de quem não alcança o Hugging Face |
+| `scripts/fetch-model.sh` | Põe o modelo no lugar: o instalado, o de `models/`, o download do Hugging Face ou, quando ele não atende, o montado no Mac a partir do original da OpenAI, sempre com o sha256 fixado |
+| `scripts/convert-checkpoint.py` | Do `.pt` da OpenAI ao modelo quantizado, só com a biblioteca padrão e a `libggml-base` por `ctypes`; abre no pickle só os nomes que o original usa |
+| `scripts/model-artifacts.sh` | Só funções e o pino do `openai/whisper`: os dois arquivos de apoio da conversão e os recibos da bancada |
+| `scripts/setup-bench.sh` | Constrói os três modelos da bancada a partir do CDN da OpenAI, com o mesmo conversor e a ggml do Homebrew |
 | `scripts/bench.sh` | Mede latência e qualidade por modelo |
 | `scripts/app-location.sh` | Só funções: onde o app mora (`/Applications` ou `~/Applications`) e se este usuário consegue trocá-lo; a única resposta que `install.sh`, `verify-install.sh` e `update.sh` leem |
 | `scripts/install.sh` | O comando único: decide a pasta, compila, busca o modelo, encerra o app, troca no lugar decidido, abre e conduz as permissões |
 | `scripts/test-install-scripts.py` | Os scripts de instalação contra um servidor em 127.0.0.1, em cópias com os valores fixados e `/Applications` trocados, HOME temporário e um repositório local como remoto do `update.sh` |
 | `scripts/test-install-audit.py` | Os mesmos scripts quando a rodada não segue o caminho simples: interrompida, duas ao mesmo tempo, pasta sem escrita, primeira instalação, caminho com espaço e acento, atualização |
+| `scripts/test-blocked-network-audit.py` | O quarto passo do `fetch-model.sh`, a montagem pelo original: cada jeito de o Hugging Face não entregar, espaço (com `.cache/` em outro volume), interrupção no download e na conversão, duas rodadas, caminhos com espaço, acento e vírgula, e o Python do conversor |
 | `docs/model-choice.md` | Qual modelo foi escolhido, com os números |
 | `docs/pitfalls.md` | O que quebrou, e o custo medido de cada erro |
 
 ## Dependencies (critical only)
 
 - **whisper.cpp** (`306c88f4…`, MIT) — motor de transcrição, compilado estático
-- **Whisper large-v3-turbo** (OpenAI, MIT, código e pesos): modelo, 547 MB, fora do repo. O arquivo q5_0 vem do Hugging Face, fixado por revisão e sha256, com os mesmos bytes da conversão do original
+- **Whisper large-v3-turbo** (OpenAI, MIT, código e pesos): modelo, 547 MB, fora do repo. O arquivo q5_0 vem do Hugging Face, fixado por revisão e sha256, com os mesmos bytes da conversão do original, que o `fetch-model.sh` faz no Mac quando o Hugging Face não atende
 - **cmake**: só para compilar, o da pessoa ou o pacote oficial da Kitware 4.5.2 fixado por sha256. O app instalado roda sem ele
 - Nenhuma dependência SwiftPM externa
 

@@ -89,6 +89,9 @@ jobs:
       - name: Test warning fingerprint counter
         run: python3 scripts/test-count-swift-warnings.py
 
+      - name: Test the model converter
+        run: python3 scripts/test-convert-checkpoint.py
+
       - name: Test model setup and recovery
         run: python3 scripts/test-model-artifacts.py
 
@@ -97,6 +100,9 @@ jobs:
 
       - name: Test the install scripts when a run is cut short
         run: python3 scripts/test-install-audit.py
+
+      - name: Test the model build from the original when Hugging Face is out of reach
+        run: python3 scripts/test-blocked-network-audit.py
 
       - name: Bootstrap whisper.cpp and build the app
         run: |

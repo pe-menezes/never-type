@@ -3,6 +3,51 @@
 Registro das decisões de arquitetura, a mais recente primeiro. O backlog guarda
 a lista curta em "Decidido e fechado"; aqui fica o contexto de cada uma.
 
+### 2026-12-22: Na rede que bloqueia o Hugging Face, o próprio Mac monta o modelo do original da OpenAI
+**Decision:** `fetch-model.sh` ganhou um quarto passo, depois do instalado, de
+`models/` e do Hugging Face: o original da OpenAI (`large-v3-turbo.pt`,
+1.617.941.637 bytes, sha256 `aff26ae4…`, que é também o caminho no CDN),
+convertido no Mac por `scripts/convert-checkpoint.py`, só com a biblioteca
+padrão do `/usr/bin/python3` das Command Line Tools e a `libggml-base.a` de
+`vendor/` ligada numa `.dylib` na hora (`xcrun clang++ -dynamiclib -Xlinker
+-force_load`, que não corta o caminho na vírgula como o `-Wl,`). O conversor
+roda por `/usr/bin/python3 -I`, então o `python3` do PATH e o `PYTHONPATH` não
+entram. O resultado só vale com o sha256 fixado do modelo, o mesmo
+do arquivo do Hugging Face, e passa pela mesma troca de nome das outras
+origens. O passo entra quando o Hugging Face não atende (sem conexão, erro
+HTTP, certificado) ou manda outra coisa, com uma linha que diz o motivo, o que
+vai fazer e que baixa 1,6 GB; não entra quando o modelo começou a descer e a
+conexão caiu, porque aí a rede não bloqueia. Tudo que falha barato vem antes do
+download grande: a `libggml-base.a` conferida pela linha dela no `MANIFEST`,
+o espaço em disco e os dois arquivos de apoio do `openai/whisper` no commit
+fixado, agora num lugar só (`model-artifacts.sh`). O original de
+`~/.cache/whisper/` é usado se confere, e nunca apagado; o baixado vai para
+`.cache/`, sai depois que o modelo está no lugar e fica para a próxima
+tentativa se algo falha depois dele. A bancada usa o mesmo conversor com a
+`libggml-base.dylib` do Homebrew, e saíram dela o venv, os pacotes de Python, a
+exportação do certificado do sistema, o download do conversor oficial e o
+`whisper-quantize`. A única saída manual que resta é trazer o `.bin` de outro
+Mac para `models/`. O `install.yml` ganhou um terceiro cenário, no macos-26,
+com o `huggingface.co` apontado para 127.0.0.1 no `/etc/hosts`, e os dois
+cenários antigos ficam vermelhos se o modelo saiu do original.
+**Context:** Rede de empresa costuma bloquear o Hugging Face, e até aqui a
+instalação parava ali e mandava instalar Homebrew e Python e converter três
+modelos, ou trazer o arquivo de outro Mac. O conversor oficial do whisper.cpp
+lê o `.pt` pelo `torch`, porque 232 dos 587 tensores do turbo estão guardados
+por coluna. Lido o formato direto do zip e do pickle, e quantizado pela própria
+ggml por `ctypes`, saem os bytes de hoje nos três modelos com a biblioteca de
+`vendor/` e no turbo também com a do Homebrew (ggml 0.9.11), em 3,1 s de CPU,
+25 s de relógio com o disco frio e 631 MB de memória (medido em 22/12). O
+pickle é aberto só com os nomes que o original usa (`collections.OrderedDict`,
+`torch._utils._rebuild_tensor_v2`, `torch.HalfStorage`): um `.pt` qualquer
+executaria o que nomeasse.
+**Discarded alternatives:** Publicar o modelo numa release do GitHub (um
+arquivo a manter para sempre, e um lugar a mais para confiar). `torch` e
+`numpy` fixados por hash (80 MB de pacotes presos à versão do Python da Apple).
+Compilar o `whisper-quantize` (pede a fonte, o `cmake` e 1,6 GB de arquivo
+intermediário em f16). Seguir para o original também quando a conexão cai no meio (1,6 GB
+para cobrir uma queda que uma segunda rodada resolve).
+
 ### 2026-12-22: O app mora em `/Applications` ou em `~/Applications`, e quem decide é uma biblioteca só
 **Decision:** `scripts/app-location.sh` (só funções) é a única resposta para
 "onde o NeverType mora", lida por `install.sh`, `verify-install.sh` e

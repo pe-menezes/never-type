@@ -60,14 +60,19 @@ of a Portuguese sentence, a business term, and an infrequent verb.
 Where the file comes from: `scripts/fetch-model.sh` downloads the one ggml
 publishes on Hugging Face, at an address pinned to a commit, and accepts it
 only with SHA-256 `394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2`
-(574,041,195 bytes). Those are the same bytes the bench produces: converting
-OpenAI's checkpoint with `setup-bench.sh` gave that SHA-256 four times in four,
-with torch 2.8.0, 2.13.0 and 2.16.0, Python 3.9.6, 3.14 and 3.15.3, and
-`whisper-quantize` 1.8.4, 1.9.6 and the commit `build-app.sh` pins (measured
-2026-12-22, on a Mac and on the two macOS runners). So the model measured here
-is the model the app installs, whichever way it arrived. The other two bench
-models come out with bytes different from the published ones, and keep their
-local `.sha256` receipts.
+(574,041,195 bytes). Those are the same bytes converting OpenAI's checkpoint
+gives: whisper.cpp's own converter with torch 2.8.0, 2.13.0 and 2.16.0, Python
+3.9.6, 3.14 and 3.15.3, and `whisper-quantize` 1.8.4, 1.9.6 and the commit
+`build-app.sh` pins gave that SHA-256 four times in four (measured 2026-12-22,
+on a Mac and on the two macOS runners). The project's own converter,
+`scripts/convert-checkpoint.py`, with the standard library of the Command Line
+Tools' Python 3.9.6, gives it too, with the `libggml-base` of `vendor/` and
+with Homebrew's (ggml 0.9.11), and it is what `fetch-model.sh` uses on a
+network that blocks Hugging Face and what `setup-bench.sh` uses for the bench.
+So the model measured here is the model the app installs, whichever way it
+arrived. The other two bench models come out with bytes different from the
+published ones, the same with either converter, and keep their local `.sha256`
+receipts.
 
 **Justification, in the order of the rule:**
 

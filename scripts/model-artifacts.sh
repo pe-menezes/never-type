@@ -1,6 +1,14 @@
 #!/bin/bash
-# Shared checks for locally generated models. A receipt records bytes only after
-# the producer succeeds; a size floor alone also accepts interrupted output.
+# Shared pieces for the models built on this Mac, by scripts/fetch-model.sh and
+# scripts/setup-bench.sh. A receipt records bytes only after the producer
+# succeeds; a size floor alone also accepts interrupted output.
+
+# openai/whisper supplies the two assets every conversion writes into the model,
+# the mel filters and the tokenizer: if they changed without notice, the model
+# would come out different in silence. So the commit is pinned, and both scripts
+# read it from here.
+OPENAI_WHISPER_URL="https://github.com/openai/whisper.git"
+OPENAI_WHISPER_COMMIT="5f86d1d86363843179951550570367b37c5d6f78"
 
 model_has_receipt() {
   local file="$1" expected actual
@@ -15,19 +23,6 @@ model_write_receipt() {
   local file="$1"
   shasum -a 256 "$file" | cut -d' ' -f1 > "$file.sha256.partial" || return 1
   mv "$file.sha256.partial" "$file.sha256"
-}
-
-ensure_conversion_python() {
-  local venv="$1"
-  if [ ! -x "$venv/bin/python" ]; then
-    python3 -m venv "$venv" || return 1
-  fi
-  # A failed pip download leaves a working interpreter but missing packages.
-  if ! "$venv/bin/python" -c 'import torch, numpy' >/dev/null 2>&1; then
-    "$venv/bin/python" -m ensurepip --upgrade || return 1
-    "$venv/bin/python" -m pip install torch numpy || return 1
-  fi
-  "$venv/bin/python" -c 'import torch, numpy; print("torch", torch.__version__)'
 }
 
 ensure_pinned_assets() {
