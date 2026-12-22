@@ -228,6 +228,8 @@ teste encosta no teto de 4 arquivos.
 *Evidência:* auditoria de 01/09/2026 (§3 `estado-do-usuario`, L5) ·
 `Sources/NeverType/main.swift:449` e `:575` · `docs/reference.md:20-25`
 
+> Superado em 2026-12-21: os quatro caminhos do menu chamam `DictationCycle.keepOrphanRecording`, que encerra como uma soltura e guarda o texto só no histórico, sem colar (never-type-nucleo parte 2; `.vibeflow/decisions.md`, 2026-12-21).
+
 ---
 
 ## 2. O que muda como o app se sente
@@ -766,6 +768,8 @@ permanente: chave `handsFree` no `UserDefaults`
 `endOrphanRecording` (`main.swift:449`), ramo no layout
 (`Sources/NeverTypeCore/MenuLayout.swift:122`), 4 testes e um parágrafo em
 `docs/reference.md:20-25`.
+
+> Superado em 2026-12-21: `endOrphanRecording` não existe mais; a gravação que o menu encerra vira `keepOrphanRecording` em `DictationCycle.swift` e vai para o histórico, sem colar.
 
 A razão está escrita em `HotkeyMonitor.swift:215` e é razoável. Falta a linha em
 `.vibeflow/decisions.md` dizendo por que um recurso que ninguém pediu entrou,

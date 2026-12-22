@@ -90,6 +90,26 @@ enum BrandMark {
         drawCursor(in: rect, color: color)
     }
 
+    /// The failed orb: one slash across the whole mark, drawn over a wider
+    /// stroke in the background color that opens a gap around it.
+    ///
+    /// The menu bar's slash, a plain stroke over the mark, smeared into the
+    /// bars and the cursor at 34 points; with the gap it read as a slash at 34
+    /// and at 68 (2026-12-21, an image generated from this mark, three
+    /// variants side by side). In the orb's 34-point coordinates, corner to
+    /// corner of the mark.
+    static func drawFailure(color: NSColor, gap: NSColor) {
+        for (width, stroke) in [(CGFloat(6), gap), (CGFloat(2.6), color)] {
+            let slash = NSBezierPath()
+            slash.move(to: NSPoint(x: 8, y: 8))
+            slash.line(to: NSPoint(x: 26, y: 26))
+            slash.lineWidth = width
+            slash.lineCapStyle = .round
+            stroke.setStroke()
+            slash.stroke()
+        }
+    }
+
     private static func geometry(in rect: NSRect) -> Geometry {
         let scale = min(rect.width / designSize.width, rect.height / designSize.height)
         return Geometry(
@@ -222,6 +242,10 @@ final class OverlayActivityView: NSView {
         case .idle:
             BrandMark.draw(in: markRect, color: ink)
 
+        case .failed:
+            BrandMark.draw(in: markRect, color: ink)
+            BrandMark.drawFailure(color: ink, gap: Self.gap)
+
         case .recording, .latched:
             BrandMark.drawWaveform(in: markRect, levels: levels, color: ink)
             BrandMark.drawCursor(in: markRect, color: ink)
@@ -230,6 +254,10 @@ final class OverlayActivityView: NSView {
             BrandMark.drawWriting(in: markRect, phase: phase, color: ink)
         }
     }
+
+    /// The pill's resting background, opaque, for the gap that sets the slash
+    /// apart from the mark. `PillView.draw` fills the same color at 0.96.
+    private static let gap = NSColor(srgbRed: 0.065, green: 0.065, blue: 0.065, alpha: 1)
 
     /// Every state uses the same 20 × 22 scaling box and optical center. The
     /// orb never changes shape; only the contents of the mark move.
@@ -509,6 +537,14 @@ final class RecordingOverlay {
 
     func transcribing() {
         apply(.transcribing)
+    }
+
+    /// A dictation failed. On screen with "Always Show Pill" off too, which
+    /// `PillVisibility` decides: with the menu bar hidden in full screen, the
+    /// pill is the one place left to say it.
+    func failed() {
+        pill?.activity.reset()
+        apply(.failed)
     }
 
     /// Whisper's own progress, 0 to 100, drawn on the orb's border.

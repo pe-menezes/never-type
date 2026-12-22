@@ -452,7 +452,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// path would leave the tooltip naming the wrong key with no sign of it.
     ///
     /// The key already chosen is left alone. Picking it again would rewrite the
-    /// same value and, through `endOrphanRecording`, throw away a hands-free
+    /// same value and, through `keepOrphanRecording`, end a hands-free
     /// recording that nothing about the app had changed.
     private func setTrigger(_ trigger: HotkeyMonitor.Trigger) {
         guard trigger != monitor.trigger else { return }
@@ -465,7 +465,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             UserDefaults.standard.removeObject(forKey: Self.handsFreeTriggerKey)
             log("hands-free key removed: it is now the trigger")
         }
-        cycle.endOrphanRecording("the trigger key changed while recording")
+        cycle.keepOrphanRecording("the trigger key changed while recording")
         refreshHoverHint()
         log("trigger is now \(trigger.label)")
     }
@@ -496,7 +496,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             log("hands-free key removed")
         }
         if abandonsAGesture {
-            cycle.endOrphanRecording("the hands-free key changed while its own gesture was in flight")
+            cycle.keepOrphanRecording("the hands-free key changed while its own gesture was in flight")
         }
     }
 
@@ -506,13 +506,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// gesture was in flight goes with it, the same as a switch from the
     /// submenu. `onClosed` switches it back on from every way out of the panel.
     ///
-    /// A recording in progress ends here, hands-free included: with the monitor
-    /// stopped, no key could finish it or discard it, so leaving it running
-    /// would leave the microphone open with no way out. `docs/reference.md`
-    /// says so next to the panel.
+    /// A recording in progress ends here, hands-free included, and what was
+    /// said goes to the history: with the monitor stopped, no key could finish
+    /// it or discard it, so leaving it running would leave the microphone open
+    /// with no way out. `docs/reference.md` says so next to the panel.
     private func openCapturePanel(purpose: TriggerCapture.Purpose,
                                   onChosen: @escaping (HotkeyMonitor.Trigger) -> Void) {
-        cycle.endOrphanRecording("a trigger is being chosen")
+        cycle.keepOrphanRecording("a trigger is being chosen")
         monitor.stop()
         log("capture panel open: trigger monitor off")
         capturePanel.show(
@@ -543,7 +543,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleHandsFree() {
         monitor.handsFreeEnabled.toggle()
         UserDefaults.standard.set(monitor.handsFreeEnabled, forKey: Self.handsFreeKey)
-        cycle.endOrphanRecording("hands-free switched with a recording running")
+        cycle.keepOrphanRecording("hands-free switched with a recording running")
         log("hands-free: \(monitor.handsFreeEnabled ? "on" : "off")")
     }
 
@@ -664,16 +664,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// The icon at rest, by `StatusIcon.redraw`: slashed while a permission is
-    /// missing, the model failed to load or there is no Metal, and nothing
-    /// drawn while dictating, because the end of a dictation redraws through
-    /// `settleIcon`, except a transcription failure and `recorder.onError`,
-    /// which draw the slash on purpose. The normal icon used to be drawn
-    /// directly at the end of a dictation, and that hid the other causes
-    /// (audits B3 and B7 of part 1b). The decision is the Core's, under test;
-    /// this only draws it (audit A1).
+    /// missing, the model failed to load, there is no Metal or the pill shows
+    /// a failure (`cycle.showsFailure`), and nothing drawn while dictating,
+    /// because the end of a dictation redraws through `settleIcon`. The normal
+    /// icon used to be drawn directly at the end of a dictation, and that hid
+    /// the other causes (audits B3 and B7 of part 1b). The decision is the
+    /// Core's, under test; this only draws it (audit A1).
     private func renderResting(_ permissions: PermissionReading = .current) {
         if let visual = StatusIcon.redraw(permissions: permissions, recording: recorder.isRecording,
-                                          transcribing: cycle.isTranscribing, model: modelState) {
+                                          transcribing: cycle.isTranscribing, model: modelState,
+                                          failing: cycle.showsFailure) {
             render(visual)
         }
     }
@@ -1245,8 +1245,9 @@ extension AppDelegate: NSMenuDelegate {
 
 /// What the dictation cycle asks of the app, each member one read or one act
 /// and no decision: the order and the branches are `DictationCycle`'s, under
-/// test. Every member is held line by line by the text oracles of
-/// `MenuLayoutTests`, so a member that starts deciding changes a line.
+/// test. Every member is held line by line by a text oracle, in
+/// `MenuLayoutTests` and, for the two media members, `MediaPauseTests`, so a
+/// member that starts deciding changes a line.
 extension AppDelegate: DictationSurroundings {
     var microphoneAccess: MicrophoneAccess {
         MicrophoneAccess.current
@@ -1366,6 +1367,10 @@ extension AppDelegate: DictationSurroundings {
 
     func pillLatched() {
         overlay.latch()
+    }
+
+    func pillFailed() {
+        overlay.failed()
     }
 
     func pillProgress(percent: Int) {

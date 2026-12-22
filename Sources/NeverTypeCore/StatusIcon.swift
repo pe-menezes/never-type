@@ -111,17 +111,24 @@ public enum StatusIcon: Equatable, Sendable {
 
     /// What to draw at rest with this reading, or nothing while a dictation
     /// is on: the end of a dictation asks again, so what arrives in the
-    /// meantime is drawn then, except on a transcription failure or a recorder
-    /// error, which draw the slash on purpose. The end of a dictation used to
+    /// meantime is drawn then, except on a recorder error, which draws the
+    /// slash on purpose until the release. The end of a dictation used to
     /// draw the normal icon without this rule, and on a Mac with no Metal one
     /// good dictation cleared the warning until the app was reopened (audits
     /// B3 and B7 of part 1b).
     ///
+    /// `failing` is the failure the pill is showing (`DictationCycle.showsFailure`),
+    /// so the icon and the pill tell the same story: the end of the model
+    /// load, the permission watch and an older two-second wait each drew the
+    /// normal icon over a transcription that had failed (audit of
+    /// never-type-nucleo part 1).
+    ///
     /// In the app, an early return or an inverted guard here brought back the
     /// slash of 2026-10-16 08:28 with every test green (audit A1 of part 1b).
     public static func redraw(permissions: PermissionReading, recording: Bool, transcribing: Bool,
-                              model: ModelState) -> StatusVisual? {
+                              model: ModelState, failing: Bool = false) -> StatusVisual? {
         guard !recording, !transcribing else { return nil }
+        if failing { return .blocked }
         return resting(permissions: permissions, model: model).visual
     }
 }

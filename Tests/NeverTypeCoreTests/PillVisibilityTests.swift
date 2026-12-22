@@ -25,6 +25,9 @@ struct PillVisibilityTests {
         #expect(PillVisibility.isVisible(state: .recording, alwaysVisible: false))
         #expect(PillVisibility.isVisible(state: .latched, alwaysVisible: false))
         #expect(PillVisibility.isVisible(state: .transcribing, alwaysVisible: false))
+        // A failure has to reach the person who turned the pill off too: with
+        // the menu bar hidden, the pill is the one place the app can say it.
+        #expect(PillVisibility.isVisible(state: .failed, alwaysVisible: false))
     }
 
     @Test("a preference nobody set is on, so an old install keeps its pill")
@@ -39,6 +42,8 @@ struct PillVisibilityTests {
         let spoken = OverlayState.allCases.map(\.accessibilityValue)
         #expect(spoken.allSatisfy { !$0.isEmpty })
         #expect(Set(spoken).count == OverlayState.allCases.count)
+        // The menu bar icon's word for its slash, so both read the same.
+        #expect(OverlayState.failed.accessibilityValue == "Needs attention")
     }
 }
 
@@ -75,6 +80,15 @@ struct PillVisibilityWiringTests {
                 "ordering the panel front belongs in apply(_:) and nowhere else")
         #expect(overlay.components(separatedBy: "orderOut(").count - 1 == 1,
                 "ordering the panel out belongs in apply(_:) and nowhere else")
+    }
+
+    /// The failed state goes through `apply(_:)` like the others, so the rule
+    /// is what puts it on screen with the preference off.
+    @Test("the failed pill is one more state through apply, its levels cleared")
+    func failedGoesThroughApply() {
+        let overlay = Self.source(of: "Sources/NeverType/RecordingOverlay.swift")
+        #expect(overlay.contains("    func failed() {\n        pill?.activity.reset()\n        apply(.failed)\n    }\n"),
+                "the failed pill has to enter through apply(_:)")
     }
 
     /// The pill that comes back has to come back somewhere a person can reach.

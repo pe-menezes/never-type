@@ -325,10 +325,11 @@ struct MenuLayoutTests {
         let resting = try Self.body(of: "private func renderResting(_ permissions: PermissionReading = .current) {", in: source)
         #expect(Self.codeLines(resting) == [
             "if let visual = StatusIcon.redraw(permissions: permissions, recording: recorder.isRecording,",
-            "transcribing: cycle.isTranscribing, model: modelState) {",
+            "transcribing: cycle.isTranscribing, model: modelState,",
+            "failing: cycle.showsFailure) {",
             "render(visual)",
             "}",
-        ], "the resting icon is what the Core rule says, drawn as it says:\n\(resting)")
+        ], "the resting icon is what the Core rule says, drawn as it says, with the failure the cycle shows:\n\(resting)")
     }
 
     /// Launch, whole: the lock, the status item, the monitor and the pill,
@@ -449,6 +450,7 @@ struct MenuLayoutTests {
             "func hidePill() {",
             "func pillTranscribing() {",
             "func pillLatched() {",
+            "func pillFailed() {",
             "func pillProgress(percent: Int) {",
             "func transcribe(_ samples: [Float], prompt: String?,",
             "func applyReplacements(to text: String) -> String {",
@@ -458,8 +460,8 @@ struct MenuLayoutTests {
         ], "the members the cycle is given:\n\(members)")
         // Every line of the extension is a member, a body held below, or a
         // closing brace: nothing between two members.
-        #expect(Self.codeLines(surroundings).count == 36 * 3 + 2,
-                "36 members of one line each, the transcription's on three:\n\(surroundings)")
+        #expect(Self.codeLines(surroundings).count == 37 * 3 + 2,
+                "37 members of one line each, the transcription's on three:\n\(surroundings)")
     }
 
     /// The model state is recorded in one place, the end of the load held
@@ -589,10 +591,12 @@ struct MenuLayoutTests {
     }
 
     /// Discarding (tone, recorder cancelled, media, pill, icon by the rule,
-    /// the line) is `DictationCycle`'s, held by `cancel`, `orphanIsDiscarded`
-    /// and `orphanWithoutRecording` in `DictationCycleTests`, the latch by
-    /// `latch`. Here, the app's side of both, and the four menu paths that end
-    /// an orphan recording, each with its own reason.
+    /// the line) is `DictationCycle`'s, held by `cancel` and `cancelWhileLatched`
+    /// in `DictationCycleTests`, the latch by `latch`. Here, the app's side of
+    /// both, and the four menu paths that end an orphan recording, each with
+    /// its own reason. Those no longer discard: since 2026-12-21 what was said
+    /// goes to the history (`menuKeepsTheRecording`, `menuWithoutRecording`),
+    /// and the list holds that every one of the four goes through that call.
     @Test("discarding a recording redraws by the rule, held whole")
     func discardWiring() throws {
         let source = try Self.mainSource()
@@ -609,13 +613,26 @@ struct MenuLayoutTests {
         }
         let orphans = source.components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.hasPrefix("//") && $0.contains("endOrphanRecording(") }
+            .filter { !$0.hasPrefix("//") && $0.contains("OrphanRecording(") }
         #expect(orphans == [
-            "cycle.endOrphanRecording(\"the trigger key changed while recording\")",
-            "cycle.endOrphanRecording(\"the hands-free key changed while its own gesture was in flight\")",
-            "cycle.endOrphanRecording(\"a trigger is being chosen\")",
-            "cycle.endOrphanRecording(\"hands-free switched with a recording running\")",
-        ], "the four ways the menu ends an orphan recording: \(orphans)")
+            "cycle.keepOrphanRecording(\"the trigger key changed while recording\")",
+            "cycle.keepOrphanRecording(\"the hands-free key changed while its own gesture was in flight\")",
+            "cycle.keepOrphanRecording(\"a trigger is being chosen\")",
+            "cycle.keepOrphanRecording(\"hands-free switched with a recording running\")",
+        ], "the four ways the menu ends an orphan recording, each keeping it: \(orphans)")
+    }
+
+    /// The failed pill the cycle asks for is the overlay's own state. When
+    /// it shows, how long, and what ends it are `DictationCycle`'s, held by
+    /// `transcriptionFailure`, `recorderDoesNotOpen`, `releaseWithoutAudio`,
+    /// `insertionOutcomes` and the window tests in `DictationCycleTests`; the
+    /// icon keeping the slash with it is `renderResting`, in
+    /// `permissionWatchWiring`.
+    @Test("the failed pill the cycle asks for is the overlay's failed state")
+    func failedPillWiring() throws {
+        let source = try Self.mainSource()
+        let body = try Self.body(of: "func pillFailed() {", in: source)
+        #expect(Self.codeLines(body) == ["overlay.failed()"], "func pillFailed() {\n\(body)")
     }
 
     /// No condition around the redraw: `StatusIcon.redraw` already draws nothing

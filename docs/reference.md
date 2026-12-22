@@ -6,7 +6,9 @@ what it is, what it requires and how to install it.
 ## Recording
 
 - Hold the key, speak, release. Any regular key, or Esc, pressed during the hold
-  cancels and discards the audio.
+  cancels and discards the audio. Locked in hands-free, only Esc does, and the
+  log says which one it was (`cancelled: Esc pressed in hands-free` or
+  `cancelled: regular key pressed during the hold`).
 - The key is a modifier on either side, Fn, or a mouse button from the third
   on. Not every modifier: ⇧ and Left ⌘ are refused, and the table under
   [Choosing the key](#choosing-the-key) says why. A modifier pressed on its own is inert for the application in front and
@@ -17,7 +19,12 @@ what it is, what it requires and how to install it.
   does Fn on a keyboard that handles it in firmware. The menu keeps three quick
   picks, Right ⌘, ⌥ and ⌃, and the rest is chosen by pressing it, in the panel
   described under [Choosing the key](#choosing-the-key).
-- Switching keys in the middle of a hold discards that hold.
+- Switching keys in the middle of a hold ends that recording and keeps what was
+  said: it is transcribed into the history, under **Copy Last Transcription**,
+  and not pasted, since the menu has taken the focus from where you were
+  speaking. The new key works at once, without waiting for the transcription.
+  The log says why the recording ended and, once the text is ready, that it
+  went to the history without pasting.
 - Two taps lock into hands-free, and the recording continues with the key up.
   One tap finishes and transcribes, Esc discards, and a regular key leaves the
   recording running. A keystroke or Esc cancels while the modifier is down,
@@ -27,9 +34,9 @@ what it is, what it requires and how to install it.
 - Hands-free can be turned off, in its own item in the menu. Off, two taps no
   longer lock: the key records while it is held, the release finishes it, and a
   tap under 250 ms concludes on the release, with no 300 ms wait for a second
-  one. Switching it while a recording is running discards that
-  recording, because the gesture holding it open goes with the switch. The same
-  happens if you change the key mid-recording.
+  one. Switching it while a recording is running ends that recording, because
+  the gesture holding it open goes with the switch, and keeps what was said in
+  the history, without pasting, the same as changing the key mid-recording.
 - A second key can lock hands-free with one tap. **Choose a hands-free key…**,
   in the Hands-free submenu, opens the same panel for it: one tap locks the
   recording, the next tap finishes and transcribes, Esc discards, and the
@@ -50,7 +57,10 @@ what it is, what it requires and how to install it.
   key does nothing and its items leave the submenu. The choice stays saved and
   waits for the mode to come back.
 - An empty transcription is dropped. The app writes one line to the log and
-  leaves the history as it was.
+  leaves the history as it was. Under one second of audio that is all: a tap
+  or a key held by mistake. From one second on, or after the recorder reported
+  an error during that dictation, something was said and nothing came out, so
+  the pill and the menu bar icon show the failure for two seconds.
 - Bluetooth headsets go into narrowband HFP (8 kHz) when their microphone
   opens, and macOS cuts the music on top of it. So with a Bluetooth headset as
   the default input and the lid open, NeverType records from the Mac's
@@ -92,8 +102,9 @@ by the mouse software never reaches NeverType. Esc closes.` While the panel is
 open the current key does not record: the log says `capture panel open:
 trigger monitor off`, and `capture panel closed: trigger monitor back on` on
 the way out. Opening the panel also ends a recording in progress, hands-free
-included: with the monitor stopped no key could finish it or discard it, so it
-would leave the microphone open with no way out. Closing the panel gives the
+included, and keeps what was said in the history, without pasting: with the
+monitor stopped no key could finish it or discard it, so it would leave the
+microphone open with no way out. Closing the panel gives the
 focus back to the app you were in, and the orb stays where it was.
 
 The refused keys are refused because of what a false start costs: pressing the
@@ -103,7 +114,7 @@ everyday shortcuts would do all of that on each of them.
 
 ## The floating pill
 
-The overlay remains a 34 px orb across all four states. At rest it shows the
+The overlay remains a 34 px orb across all five states. At rest it shows the
 NeverType mark. During recording, including hands-free, the mark's same three
 bars become a live waveform without changing thickness or position. Bars that
 do not move mean no sound is coming in, and the transcription will come back
@@ -112,6 +123,28 @@ the mark's cursor stays unchanged while the model works. While it works, the
 orb's border fills clockwise from the top as the transcription advances, and it
 never runs backwards (`TranscriptionProgress.swift`); VoiceOver reads the same
 percentage. The menu bar uses the same identity.
+
+When a dictation fails, the orb shows the whole mark crossed by one slash, with
+a gap around the slash so it stays readable at 34 px, and VoiceOver reads
+`Needs attention`, the menu bar icon's word for its own slash. It shows even
+with **Always Show Pill** off, and the menu bar icon stays slashed for as long
+as the orb says so:
+
+| What happened | How long |
+|---|---|
+| The transcription failed | Until the next dictation starts recording |
+| The recorder did not open | Until the next dictation starts recording |
+| The recorder gave no recording back when it stopped (the log has a line, and the recorder's own error follows) | Until the next dictation starts recording |
+| The text could not go in (secure input, no editable field, the paste failed) | Two seconds |
+| An empty transcription from one second of audio on, or after a recorder error | Two seconds |
+
+A recording the menu ended fails the same way. The end of an older two-second
+failure never takes away a newer one, a dictation that has started since, or a
+failure that lasts until the next recording. A recorder error in the middle of
+a recording slashes the menu bar icon until the release, and the orb keeps
+showing the recording, because the microphone is still open. A refusal from the
+menu (**Start NeverType with macOS**, **Check for Updates…**) and a missing
+permission slash only the menu bar icon.
 
 The pill stays on screen the whole time, idle included, and serves as a
 heartbeat, since a windowless app that dies leaves the screen looking exactly as
@@ -157,8 +190,8 @@ macOS secure input is on:
   in the menu.
 
 Whenever the insertion cannot happen, the menu bar shows the NeverType mark
-with a slash for two seconds, and the log has the reason. The icon then goes
-back to normal, unless a missing permission, a model that failed to load or no
+with a slash for two seconds, the orb shows the failure for the same two
+seconds, and the log has the reason. Both then go back to normal, unless a missing permission, a model that failed to load or no
 Metal keeps it slashed. The text stays under **Copy Last Transcription** in the
 menu and in `historico.json`.
 
@@ -255,7 +288,8 @@ Quit NeverType             ⌘Q
   every edited cell. Closing gives the focus back to the app you were in, and
   the counts show up in the item itself.
 - **Always Show Pill**: on by default. Off, the floating pill appears only while
-  you dictate and goes away the moment the text lands. What that costs is on the
+  you dictate and goes away the moment the text lands, and it comes back on its
+  own to show a failure. What that costs is on the
   tooltip and in `PillVisibility`: the pill is the only way to open this menu in
   full screen, where macOS hides the menu bar, and the idle pill is the only
   sign that an app with no Dock tile and no window is still running. VoiceOver
@@ -318,8 +352,7 @@ Quit NeverType             ⌘Q
   since the login item must point at `/Applications` or `~/Applications`. A copy
   running from
   any other folder is turned down with a slash that lasts two seconds or, with a
-  dictation in progress, until it ends, whether that is before or after the two
-  seconds, and a log line that
+  dictation in progress, until it ends if that comes later, and a log line that
   says to run `install.sh`. If you turn it off in System Settings, the menu says
   so and offers a shortcut to that pane. What it costs at boot is measured in
   [`launch-at-login.md`](launch-at-login.md).
@@ -334,8 +367,8 @@ Quit NeverType             ⌘Q
   nothing checks on a timer or at launch. The line only shows while the
   checkout exists with its `scripts/update.sh`; a copy built without the stamp,
   or whose checkout moved, has no line. Clicked mid-dictation, it refuses with
-  a slash that lasts two seconds or, with a dictation in progress, until it
-  ends, whether that is before or after the two seconds; and if a dictation
+  a slash that lasts two seconds or until the dictation ends, whichever comes
+  later; and if a dictation
   starts while the fetch is still running, the alert waits for it to end rather
   than taking the focus from the window your text is about to land in.
 - **Quit NeverType** (⌘Q). Opening the app while it is already running activates
@@ -390,7 +423,7 @@ key down.
 Two launch failures open with the icon slashed. The ggml device enumeration at
 launch may list no Metal device, and the model may fail to load. Both say so in
 the log, and on the "Model:" line under Option. Neither granting a permission
-nor finishing a dictation clears this slash.
+nor finishing a dictation clears this slash. Neither changes the orb.
 
 ## What stays on disk
 

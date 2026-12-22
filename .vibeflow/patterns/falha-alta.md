@@ -72,15 +72,19 @@ case .modelInvalid(let u):
 
 ## Examples from this codebase
 
-File: `Sources/NeverType/main.swift` — falha de transcrição deixou de ser `nil`
-opaco e passou a carregar a causa, com sinal visual:
+File: `Sources/NeverTypeCore/DictationCycle.swift`: falha de transcrição deixou
+de ser `nil` opaco, carrega a causa e fica no ícone e na bolinha até o próximo
+ditado gravar (desde 2026-12-21; `transcriptionFailure` em
+`DictationCycleTests.swift`):
 ```swift
 case .failure(let failure):
-    // Sinal visível: sem isto o ditado sumia em silêncio — o
-    // ícone já voltou ao normal, o app não tem janela, e o
-    // stderr não vai a lugar nenhum quando aberto pelo Finder.
-    self.log("TRANSCRIPTION FAILED: \(failure.reason)")
-    self.render(.blocked)
+    // Visible signal: without this the dictation vanished in
+    // silence: the icon is already back at rest, the app has
+    // no window, and stderr goes nowhere when opened from Finder.
+    // It stays until the next recording, through any redraw at
+    // rest, because `showsFailure` keeps the rule's slash.
+    self.surroundings.writeLog("TRANSCRIPTION FAILED: \(failure.reason)")
+    self.failUntilTheNextRecording()
 ```
 
 File: `scripts/build-app.sh` — o diagnóstico do cmake era engolido; hoje vai para

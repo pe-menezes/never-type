@@ -39,8 +39,9 @@ struct DictationCycleTests {
         case draw(StatusVisual)
         /// With whether the cycle was still transcribing when asked: the rule
         /// draws nothing while transcribing, so a redraw ahead of the end of
-        /// the session would draw nothing.
-        case settleIcon(transcribing: Bool)
+        /// the session would draw nothing. And with the failure the rule
+        /// reads from the cycle, the one that keeps the slash on any redraw.
+        case settleIcon(transcribing: Bool, failing: Bool = false)
         case log(String)
         case accessibilityAlert
         case askMicrophoneAgain
@@ -56,6 +57,7 @@ struct DictationCycleTests {
         case hidePill
         case pillTranscribing
         case pillLatched
+        case pillFailed
         case pillProgress(Int)
         case transcribe([Float], prompt: String?)
         case applyReplacements(String)
@@ -98,8 +100,11 @@ struct DictationCycleTests {
         /// resumes (`docs/pitfalls.md`, `.timeLimit`).
         var holdsTranscription = false
         var pendingTranscription: CheckedContinuation<Void, Never>?
+        /// On, every wait stays open until the test ends it, several at once
+        /// if the cycle starts several: `endWait(_:)` ends one by the order
+        /// they started in.
         var holdsFlash = false
-        var pendingFlash: CheckedContinuation<Void, Never>?
+        var pendingFlashes: [CheckedContinuation<Void, Never>?] = []
 
         var microphoneAccess: MicrophoneAccess { calls.append(.readMicrophone); return microphone }
         var accessibilityGranted: Bool { calls.append(.readAccessibility); return accessibility }
@@ -115,7 +120,10 @@ struct DictationCycleTests {
         }
         func watchPermissions() { calls.append(.watchPermissions) }
         func drawIcon(_ visual: StatusVisual) { calls.append(.draw(visual)) }
-        func settleIconAtRest() { calls.append(.settleIcon(transcribing: cycle?.isTranscribing ?? false)) }
+        func settleIconAtRest() {
+            calls.append(.settleIcon(transcribing: cycle?.isTranscribing ?? false,
+                                     failing: cycle?.showsFailure ?? false))
+        }
         func writeLog(_ line: String) { calls.append(.log(line)) }
         func presentAccessibilityAlert() { calls.append(.accessibilityAlert) }
         func askMicrophoneAgain() { calls.append(.askMicrophoneAgain) }
@@ -154,6 +162,7 @@ struct DictationCycleTests {
         func hidePill() { calls.append(.hidePill) }
         func pillTranscribing() { calls.append(.pillTranscribing) }
         func pillLatched() { calls.append(.pillLatched) }
+        func pillFailed() { calls.append(.pillFailed) }
         func pillProgress(percent: Int) { calls.append(.pillProgress(percent)) }
 
         func transcribe(_ samples: [Float], prompt: String?,
@@ -178,8 +187,14 @@ struct DictationCycleTests {
         func waitBeforeSettling() async {
             calls.append(.waitBeforeSettling)
             if holdsFlash {
-                await withCheckedContinuation { pendingFlash = $0 }
+                await withCheckedContinuation { pendingFlashes.append($0) }
             }
+        }
+
+        /// Ends the wait that started `index`-th, counted from zero.
+        func endWait(_ index: Int) {
+            pendingFlashes[index]?.resume()
+            pendingFlashes[index] = nil
         }
 
         /// Lets a held transcription answer, if one is held.
@@ -253,6 +268,32 @@ struct DictationCycleTests {
          .resumeMedia,
          .readPrompt, .transcribe(samples, prompt: prompt)] + rest
     }
+
+    /// The calls of a recording the menu ends: the line with the reason, then
+    /// the release's own order, with no answer to the monitor because no key
+    /// asked, and `rest` after the transcription.
+    private func endedByTheMenu(_ reason: String, samples: [Float], prompt: String?,
+                                then rest: [Call]) -> [Call] {
+        [.readRecording,
+         .log("recording ended from the menu (\(reason)): transcribing it into the history, without pasting"),
+         .tone(.stopped), .stopRecording, .settleIcon(transcribing: false),
+         .pillTranscribing, .readSamples,
+         .log("recorded: \(samples.count) samples (\(String(format: "%.1f", Double(samples.count) / 16_000)) s)"),
+         .resumeMedia,
+         .readPrompt, .transcribe(samples, prompt: prompt)] + rest
+    }
+
+    /// The last line of a text the menu's recording kept.
+    private static let keptLine = "the text went to the history without pasting, because the menu ended the recording. Copy it from the menu, under \"Copy Last Transcription\"."
+
+    /// A failure shown for two seconds, from the slash to the rest: the pill
+    /// says it too, and both go back once the wait ends.
+    private static let briefFailure: [Call] = [
+        .draw(.blocked), .pillFailed, .waitBeforeSettling, .settleIcon(transcribing: false), .hidePill,
+    ]
+
+    /// One second of audio, counted in samples, never by a clock.
+    private static let oneSecond = Int(AudioSpec.sampleRate)
 
     // MARK: - a. The key, by each answer of the decision
 
@@ -350,7 +391,7 @@ struct DictationCycleTests {
 
     // MARK: - b. A recorder that does not open
 
-    @Test("a recorder that does not open: slash, the error, false, and no tone, pause or pill")
+    @Test("a recorder that does not open: slash, the pill failed, the error, false, and no tone or pause")
     @MainActor
     func recorderDoesNotOpen() async {
         let (cycle, app) = make()
@@ -360,10 +401,35 @@ struct DictationCycleTests {
         await drain()
         #expect(app.calls == readsBeforeDeciding(.authorized, true) + [
             .startRecording,
-            .draw(.blocked),
+            .draw(.blocked), .pillFailed,
             .log("failed to start recording: the input device is gone"),
             .returned(false),
         ], "\(app.calls)")
+        #expect(cycle.showsFailure, "the failure stays until a dictation records")
+    }
+
+    @Test("the failure of a recorder that did not open stays until a press records")
+    @MainActor
+    func recorderFailureStaysUntilARecording() async {
+        let (cycle, app) = make()
+        app.startError = OpenFailed()
+        send(.pressed, to: cycle, app)
+        await drain()
+        // A press refused by a permission is not a dictation that records.
+        app.startError = nil
+        app.accessibility = false
+        send(.pressed, to: cycle, app)
+        await drain()
+        #expect(cycle.showsFailure, "a refused press put the failure away")
+        app.accessibility = true
+        app.calls = []
+        #expect(send(.pressed, to: cycle, app))
+        await drain()
+        #expect(app.calls == readsBeforeDeciding(.authorized, true) + [
+            .startRecording, .readMediaPause, .tone(.started), .draw(.recording), .showPill,
+            .returned(true),
+        ], "\(app.calls)")
+        #expect(!cycle.showsFailure, "the press that records ends the failure")
     }
 
     // MARK: - c. The media pause
@@ -404,12 +470,13 @@ struct DictationCycleTests {
         let (cycle, app) = make()
         app.recording = true
         app.resumeAnswer = end
-        cycle.endOrphanRecording("a trigger is being chosen")
+        #expect(send(.cancelled, to: cycle, app))
         await drain()
         let logged: [Call] = line.map { [.log($0)] } ?? []
         #expect(app.calls == [
-            .readRecording, .tone(.discarded), .cancelRecording, .hidePill,
-            .settleIcon(transcribing: false), .log("cancelled: a trigger is being chosen"),
+            .tone(.discarded), .cancelRecording, .hidePill,
+            .settleIcon(transcribing: false), .log("cancelled: regular key pressed during the hold"),
+            .returned(true),
             .resumeMedia,
         ] + logged, "\(app.calls)")
     }
@@ -441,7 +508,7 @@ struct DictationCycleTests {
         ]), "\(app.calls)")
     }
 
-    @Test("a release with no audio puts the pill back at rest and transcribes nothing")
+    @Test("a recorder that gives no recording back: slash, the pill failed, its line, and nothing transcribed")
     @MainActor
     func releaseWithoutAudio() async {
         let (cycle, app) = make()
@@ -451,9 +518,12 @@ struct DictationCycleTests {
         await drain()
         #expect(app.calls == [
             .readRecording, .tone(.stopped), .stopRecording, .settleIcon(transcribing: false),
-            .hidePill, .returned(false), .resumeMedia,
+            .draw(.blocked), .pillFailed,
+            .log("the recorder gave no recording back: nothing to transcribe, and its error follows"),
+            .returned(false), .resumeMedia,
         ], "\(app.calls)")
         #expect(!cycle.isTranscribing)
+        #expect(cycle.showsFailure, "the failure stays until a dictation records")
     }
 
     // MARK: - e. Success
@@ -484,11 +554,13 @@ struct DictationCycleTests {
 
     // MARK: - f. Empty text
 
-    @Test("an empty transcription writes only its line: no history, no insertion")
+    @Test("an empty transcription under a second writes only its line: no history, no insertion, no failure",
+          arguments: [1, 8_000, 15_999])
     @MainActor
-    func emptyTextIsNotDelivered() async {
+    func emptyTextIsNotDelivered(samples: Int) async {
         let (cycle, app) = make()
         app.recording = true
+        app.samples = [Float](repeating: 0, count: samples)
         app.answer = .success(("", 95))
         send(.released, to: cycle, app)
         await turns { app.calls.contains(.log("empty transcription — nothing to insert")) }
@@ -499,6 +571,56 @@ struct DictationCycleTests {
             .hidePill, .settleIcon(transcribing: false),
             .log("empty transcription — nothing to insert"),
         ]), "\(app.calls)")
+        #expect(!cycle.showsFailure)
+    }
+
+    @Test("an empty transcription of a second or more is a failure for two seconds, counted in samples",
+          arguments: [16_000, 24_000])
+    @MainActor
+    func emptyTextOfASecondFails(samples: Int) async {
+        let (cycle, app) = make()
+        app.recording = true
+        app.samples = [Float](repeating: 0, count: samples)
+        app.answer = .success(("", 95))
+        send(.released, to: cycle, app)
+        await turns { app.calls.last == .hidePill && app.calls.contains(.pillFailed) }
+        await drain()
+        #expect(samples >= Self.oneSecond)
+        #expect(app.calls == release(samples: app.samples, prompt: "NeverType, whisper", then: [
+            .applyReplacements(""),
+            .log("transcribed in 95 ms: 0 chars"),
+            .hidePill, .settleIcon(transcribing: false),
+            .log("empty transcription — nothing to insert"),
+        ] + Self.briefFailure), "\(app.calls)")
+        #expect(!cycle.showsFailure, "two seconds and the failure is over")
+    }
+
+    @Test("an empty transcription after a recorder error is a failure for two seconds, however short")
+    @MainActor
+    func emptyTextAfterRecorderErrorFails() async {
+        let (cycle, app) = make()
+        app.samples = [Float](repeating: 0, count: 8_000)
+        app.answer = .success(("", 95))
+        send(.pressed, to: cycle, app)
+        cycle.recorderFailed("audio tap failed: the converter refused the buffer")
+        app.calls = []
+        send(.released, to: cycle, app)
+        await turns { app.calls.last == .hidePill && app.calls.contains(.pillFailed) }
+        await drain()
+        #expect(app.calls == release(samples: app.samples, prompt: "NeverType, whisper", then: [
+            .applyReplacements(""),
+            .log("transcribed in 95 ms: 0 chars"),
+            .hidePill, .settleIcon(transcribing: false),
+            .log("empty transcription — nothing to insert"),
+        ] + Self.briefFailure), "\(app.calls)")
+
+        // The error belongs to that dictation: the next short one is at rest.
+        app.calls = []
+        send(.pressed, to: cycle, app)
+        send(.released, to: cycle, app)
+        await turns { app.calls.contains(.log("empty transcription — nothing to insert")) }
+        await drain()
+        #expect(!app.calls.contains(.pillFailed), "\(app.calls)")
     }
 
     // MARK: - g. The four insertion outcomes
@@ -527,7 +649,7 @@ struct DictationCycleTests {
         }
     }
 
-    @Test("each insertion outcome: history first, then the insertion, its line, the slash, and the rule after the wait",
+    @Test("each insertion outcome: history first, then the insertion, its line, the failure on icon and pill, and rest after the wait",
           arguments: Insertion.allCases)
     @MainActor
     func insertionOutcomes(insertion: Insertion) async {
@@ -538,9 +660,7 @@ struct DictationCycleTests {
         send(.released, to: cycle, app)
         await turns { app.calls.contains(.insert("sample text")) }
         await drain()
-        let failure: [Call] = line.map {
-            [.log($0), .draw(.blocked), .waitBeforeSettling, .settleIcon(transcribing: false)]
-        } ?? []
+        let failure: [Call] = line.map { [.log($0)] + Self.briefFailure } ?? []
         #expect(app.calls == release(samples: app.samples, prompt: "NeverType, whisper", then: [
             .applyReplacements("sample text"),
             .log("transcribed in 120 ms: 11 chars"),
@@ -549,7 +669,22 @@ struct DictationCycleTests {
         ] + failure), "\(app.calls)")
     }
 
-    @Test("the slash of a failed insertion stays until the wait ends")
+    /// A failed insertion, held at its wait: the list has just cleared.
+    @MainActor
+    private func holdAFailedInsertion(_ cycle: DictationCycle, _ app: FakeApp) async throws {
+        app.recording = true
+        app.insertOutcome = .failed("could not send ⌘V")
+        app.holdsFlash = true
+        let waits = app.pendingFlashes.count
+        send(.released, to: cycle, app)
+        await turns { app.pendingFlashes.count > waits }
+        try #require(app.pendingFlashes.count > waits, "the wait never started: \(app.calls)")
+        await drain()
+        app.insertOutcome = .inserted
+        app.calls = []
+    }
+
+    @Test("the failure of an insertion stays on icon and pill until the wait ends, through any redraw")
     @MainActor
     func slashStaysForTheWait() async throws {
         let (cycle, app) = make()
@@ -557,46 +692,152 @@ struct DictationCycleTests {
         app.insertOutcome = .failed("could not send ⌘V")
         app.holdsFlash = true
         send(.released, to: cycle, app)
-        await turns { app.pendingFlash != nil }
-        try #require(app.pendingFlash != nil, "the wait never started: \(app.calls)")
+        await turns { !app.pendingFlashes.isEmpty }
+        try #require(app.pendingFlashes.count == 1, "the wait never started: \(app.calls)")
         await drain()
-        #expect(app.calls.last == .waitBeforeSettling, "something came before the wait ended: \(app.calls)")
-        app.pendingFlash?.resume()
-        app.pendingFlash = nil
-        await turns { app.calls.last == .settleIcon(transcribing: false) }
+        #expect(Array(app.calls.suffix(3)) == [.draw(.blocked), .pillFailed, .waitBeforeSettling],
+                "something came before the wait ended: \(app.calls)")
+        #expect(cycle.showsFailure, "a redraw inside the two seconds would clear the slash")
+        app.endWait(0)
+        await turns { app.calls.last == .hidePill }
         await drain()
-        #expect(Array(app.calls.suffix(3)) == [
-            .draw(.blocked), .waitBeforeSettling, .settleIcon(transcribing: false),
-        ], "\(app.calls)")
+        #expect(Array(app.calls.suffix(5)) == Self.briefFailure, "\(app.calls)")
+        #expect(!cycle.showsFailure)
     }
 
-    @Test("a flash from the menu waits, then redraws by the rule, and nothing else")
+    @Test("a flash from the menu keeps the slash through the wait, then redraws by the rule, and leaves the pill alone")
     @MainActor
-    func flashIdleFromTheMenu() async {
+    func flashIdleFromTheMenu() async throws {
         let (cycle, app) = make()
+        app.holdsFlash = true
         cycle.flashIdle()
         #expect(app.calls.isEmpty, "the wait is not awaited by the caller: \(app.calls)")
-        await turns { !app.calls.isEmpty && app.calls.last != .waitBeforeSettling }
+        #expect(cycle.showsFailure, "the slash the menu drew has to survive a redraw in the two seconds")
+        await turns { !app.pendingFlashes.isEmpty }
+        try #require(app.pendingFlashes.count == 1)
+        app.endWait(0)
+        await turns { app.calls.last != .waitBeforeSettling }
         await drain()
         #expect(app.calls == [.waitBeforeSettling, .settleIcon(transcribing: false)], "\(app.calls)")
+        #expect(!cycle.showsFailure)
+    }
+
+    @Test("an old warning's end does not put a new dictation to rest")
+    @MainActor
+    func oldWarningSparesANewDictation() async throws {
+        let (cycle, app) = make()
+        try await holdAFailedInsertion(cycle, app)
+        #expect(send(.pressed, to: cycle, app))
+        app.calls = []
+        app.endWait(0)
+        await drain()
+        #expect(app.calls.isEmpty, "the old wait touched the recording: \(app.calls)")
+        #expect(!cycle.showsFailure)
+    }
+
+    @Test("an old warning's end does not cut a newer warning short, and each ends its own")
+    @MainActor
+    func oldWarningSparesANewerOne() async throws {
+        let (cycle, app) = make()
+        try await holdAFailedInsertion(cycle, app)
+        // The menu refuses something inside the window: the slash is its now.
+        cycle.flashIdle()
+        await turns { app.pendingFlashes.count == 2 }
+        try #require(app.pendingFlashes.count == 2)
+        app.calls = []
+        app.endWait(0)
+        await turns { !app.calls.isEmpty }
+        await drain()
+        #expect(app.calls == [.hidePill], "the first wait ends only the pill it lit: \(app.calls)")
+        #expect(cycle.showsFailure, "the menu's slash went with the older wait")
+        app.calls = []
+        app.endWait(1)
+        await turns { !app.calls.isEmpty }
+        await drain()
+        #expect(app.calls == [.settleIcon(transcribing: false)], "\(app.calls)")
+        #expect(!cycle.showsFailure)
+    }
+
+    @Test("a second failed insertion inside the window lasts its own two seconds")
+    @MainActor
+    func secondInsertionFailureLastsItsWindow() async throws {
+        let (cycle, app) = make()
+        try await holdAFailedInsertion(cycle, app)
+        send(.pressed, to: cycle, app)
+        try await holdAFailedInsertion(cycle, app)
+        try #require(app.pendingFlashes.count == 2)
+        app.endWait(0)
+        await drain()
+        #expect(app.calls.isEmpty, "the first wait put the second failure away: \(app.calls)")
+        app.endWait(1)
+        await turns { app.calls.last == .hidePill }
+        await drain()
+        #expect(app.calls == [.settleIcon(transcribing: false), .hidePill], "\(app.calls)")
+    }
+
+    @Test("an old warning's end does not erase a failure that stays")
+    @MainActor
+    func oldWarningSparesAStandingFailure() async throws {
+        let (cycle, app) = make()
+        app.holdsFlash = true
+        send(.pressed, to: cycle, app)
+        // The update check refused mid-recording, then the transcription failed.
+        cycle.flashIdle()
+        app.answer = .failure(TranscriptionFailure(reason: "whisper returned -3"))
+        send(.released, to: cycle, app)
+        await turns { app.calls.contains(.pillFailed) }
+        await turns { !app.pendingFlashes.isEmpty }
+        try #require(app.pendingFlashes.count == 1)
+        app.calls = []
+        app.endWait(0)
+        await drain()
+        #expect(app.calls.isEmpty, "the menu's wait put the failure away: \(app.calls)")
+        #expect(cycle.showsFailure)
+    }
+
+    @Test("a recorder that does not open inside the window keeps its failure past the old wait")
+    @MainActor
+    func oldWarningSparesARecorderThatDidNotOpen() async throws {
+        let (cycle, app) = make()
+        try await holdAFailedInsertion(cycle, app)
+        app.startError = OpenFailed()
+        send(.pressed, to: cycle, app)
+        app.calls = []
+        app.endWait(0)
+        await drain()
+        #expect(app.calls.isEmpty, "the old wait took the pill or the slash away: \(app.calls)")
+        #expect(cycle.showsFailure)
     }
 
     // MARK: - h. Transcription failure
 
-    @Test("a failed transcription: its line, the pill at rest, and a slash nothing redraws afterwards")
+    @Test("a failed transcription: its line, the slash and the pill failed, until a dictation records")
     @MainActor
     func transcriptionFailure() async {
         let (cycle, app) = make()
         app.recording = true
         app.answer = .failure(TranscriptionFailure(reason: "whisper returned -3"))
         send(.released, to: cycle, app)
-        await turns { app.calls.contains(.draw(.blocked)) }
+        await turns { app.calls.contains(.pillFailed) }
         await drain()
         #expect(app.calls == release(samples: app.samples, prompt: "NeverType, whisper", then: [
             .log("TRANSCRIPTION FAILED: whisper returned -3"),
-            .hidePill, .draw(.blocked),
+            .draw(.blocked), .pillFailed,
         ]), "\(app.calls)")
         #expect(!cycle.isTranscribing, "a failure has to end the session")
+        #expect(cycle.showsFailure, "a redraw at rest has to keep the slash")
+
+        // A menu flash ending inside it redraws, and the rule keeps the slash.
+        app.calls = []
+        cycle.flashIdle()
+        await turns { app.calls.count == 2 }
+        await drain()
+        #expect(app.calls == [.waitBeforeSettling, .settleIcon(transcribing: false, failing: true)],
+                "\(app.calls)")
+
+        app.answer = .success(("sample text", 120))
+        #expect(send(.pressed, to: cycle, app))
+        #expect(!cycle.showsFailure, "the next recording ends the failure")
     }
 
     // MARK: - i. Latch and cancel
@@ -631,30 +872,165 @@ struct DictationCycleTests {
         ], "\(app.calls)")
     }
 
-    // MARK: - j. Orphan recording
-
-    @Test("an orphan with nothing recording does nothing")
+    @Test("a cancel in hands-free names Esc, the one key that cancels a locked recording")
     @MainActor
-    func orphanWithoutRecording() async {
+    func cancelWhileLatched() async {
         let (cycle, app) = make()
-        cycle.endOrphanRecording("hands-free switched with a recording running")
+        app.recording = true
+        send(.latched, to: cycle, app)
+        app.calls = []
+        #expect(send(.cancelled, to: cycle, app))
+        await drain()
+        #expect(app.calls == [
+            .tone(.discarded), .cancelRecording, .hidePill, .settleIcon(transcribing: false),
+            .log("cancelled: Esc pressed in hands-free"),
+            .returned(true),
+            .resumeMedia,
+        ], "\(app.calls)")
+        #expect(!app.calls.contains(where: { if case .addToHistory = $0 { return true } else { return false } }))
+    }
+
+    @Test("the lock belongs to its recording: the next hold, cancelled, names the regular key again")
+    @MainActor
+    func latchEndsWithItsRecording() async {
+        let (cycle, app) = make()
+        send(.pressed, to: cycle, app)
+        send(.latched, to: cycle, app)
+        send(.released, to: cycle, app)
+        await turns { app.calls.contains(.insert("sample text")) }
+        send(.pressed, to: cycle, app)
+        app.calls = []
+        send(.cancelled, to: cycle, app)
+        await drain()
+        #expect(app.calls.contains(.log("cancelled: regular key pressed during the hold")), "\(app.calls)")
+    }
+
+    // MARK: - j. A recording the menu ends
+
+    /// The four reasons the app gives, one per menu path.
+    static let menuReasons = [
+        "the trigger key changed while recording",
+        "the hands-free key changed while its own gesture was in flight",
+        "a trigger is being chosen",
+        "hands-free switched with a recording running",
+    ]
+
+    @Test("the menu with nothing recording does nothing")
+    @MainActor
+    func menuWithoutRecording() async {
+        let (cycle, app) = make()
+        cycle.keepOrphanRecording("hands-free switched with a recording running")
         await drain()
         #expect(app.calls == [.readRecording], "\(app.calls)")
     }
 
-    @Test("an orphan recording is discarded with the reason it was given")
+    @Test("a recording the menu ends is transcribed into the history and never pasted",
+          arguments: menuReasons)
     @MainActor
-    func orphanIsDiscarded() async {
+    func menuKeepsTheRecording(reason: String) async {
         let (cycle, app) = make()
         app.recording = true
-        cycle.endOrphanRecording("hands-free switched with a recording running")
+        app.replacements = { _ in "Sample text, fixed" }
+        cycle.keepOrphanRecording(reason)
+        await turns { app.calls.contains(.log(Self.keptLine)) }
+        await drain()
+        #expect(app.calls == endedByTheMenu(reason, samples: app.samples, prompt: "NeverType, whisper", then: [
+            .applyReplacements("sample text"),
+            .log("transcribed in 120 ms: 11 chars, 18 after replacements"),
+            .hidePill, .settleIcon(transcribing: false),
+            .addToHistory("Sample text, fixed"),
+            .log(Self.keptLine),
+        ]), "\(app.calls)")
+        #expect(!cycle.isTranscribing)
+        #expect(!cycle.showsFailure)
+    }
+
+    @Test("the menu's change does not wait for the transcription: the recording is over when the call returns")
+    @MainActor
+    func menuEndsAtOnce() async throws {
+        let (cycle, app) = make()
+        app.recording = true
+        app.holdsTranscription = true
+        cycle.keepOrphanRecording("a trigger is being chosen")
+        #expect(!app.recording, "the recorder is still open after the menu's call")
+        #expect(cycle.isTranscribing)
+        await turns { app.pendingTranscription != nil }
+        try #require(app.pendingTranscription != nil)
+        #expect(!app.calls.contains(.addToHistory("sample text")))
+        app.answerTranscription()
+        await turns { app.calls.contains(.log(Self.keptLine)) }
+        #expect(app.calls.contains(.addToHistory("sample text")))
+        #expect(!app.calls.contains(.insert("sample text")))
+    }
+
+    @Test("an empty text from the menu's recording: under a second at rest, a second or more a failure for two seconds")
+    @MainActor
+    func menuEmptyText() async {
+        let (short, shortApp) = make()
+        shortApp.recording = true
+        shortApp.samples = [Float](repeating: 0, count: 15_999)
+        shortApp.answer = .success(("", 95))
+        short.keepOrphanRecording("a trigger is being chosen")
+        await turns { shortApp.calls.contains(.log("empty transcription — nothing to insert")) }
+        await drain()
+        #expect(shortApp.calls == endedByTheMenu("a trigger is being chosen", samples: shortApp.samples,
+                                                 prompt: "NeverType, whisper", then: [
+            .applyReplacements(""),
+            .log("transcribed in 95 ms: 0 chars"),
+            .hidePill, .settleIcon(transcribing: false),
+            .log("empty transcription — nothing to insert"),
+        ]), "\(shortApp.calls)")
+
+        let (long, longApp) = make()
+        longApp.recording = true
+        longApp.samples = [Float](repeating: 0, count: Self.oneSecond)
+        longApp.answer = .success(("", 95))
+        long.keepOrphanRecording("a trigger is being chosen")
+        await turns { longApp.calls.last == .hidePill && longApp.calls.contains(.pillFailed) }
+        await drain()
+        #expect(longApp.calls == endedByTheMenu("a trigger is being chosen", samples: longApp.samples,
+                                                prompt: "NeverType, whisper", then: [
+            .applyReplacements(""),
+            .log("transcribed in 95 ms: 0 chars"),
+            .hidePill, .settleIcon(transcribing: false),
+            .log("empty transcription — nothing to insert"),
+        ] + Self.briefFailure), "\(longApp.calls)")
+    }
+
+    @Test("a failed transcription from the menu's recording fails the same way, and keeps nothing")
+    @MainActor
+    func menuTranscriptionFailure() async {
+        let (cycle, app) = make()
+        app.recording = true
+        app.answer = .failure(TranscriptionFailure(reason: "whisper returned -3"))
+        cycle.keepOrphanRecording("hands-free switched with a recording running")
+        await turns { app.calls.contains(.pillFailed) }
+        await drain()
+        #expect(app.calls == endedByTheMenu("hands-free switched with a recording running",
+                                            samples: app.samples, prompt: "NeverType, whisper", then: [
+            .log("TRANSCRIPTION FAILED: whisper returned -3"),
+            .draw(.blocked), .pillFailed,
+        ]), "\(app.calls)")
+        #expect(cycle.showsFailure)
+    }
+
+    @Test("a recorder that gives nothing back to the menu fails the same way")
+    @MainActor
+    func menuWithoutAudio() async {
+        let (cycle, app) = make()
+        app.recording = true
+        app.stopURL = nil
+        cycle.keepOrphanRecording("the trigger key changed while recording")
         await drain()
         #expect(app.calls == [
-            .readRecording, .tone(.discarded), .cancelRecording, .hidePill,
-            .settleIcon(transcribing: false),
-            .log("cancelled: hands-free switched with a recording running"),
+            .readRecording,
+            .log("recording ended from the menu (the trigger key changed while recording): transcribing it into the history, without pasting"),
+            .tone(.stopped), .stopRecording, .settleIcon(transcribing: false),
+            .draw(.blocked), .pillFailed,
+            .log("the recorder gave no recording back: nothing to transcribe, and its error follows"),
             .resumeMedia,
         ], "\(app.calls)")
+        #expect(cycle.showsFailure)
     }
 
     // MARK: - k. One session at a time
@@ -727,16 +1103,19 @@ struct DictationCycleTests {
 
     // MARK: - l. The recorder failing mid-recording
 
-    @Test("a recorder error: pill at rest, slash, its line, and the recording goes on to the release")
+    @Test("a recorder error: slash and its line, the pill still recording, and the recording goes on to the release")
     @MainActor
     func recorderErrorMidRecording() async {
         let (cycle, app) = make()
         send(.pressed, to: cycle, app)
         app.calls = []
         cycle.recorderFailed("audio tap failed: the converter refused the buffer")
+        // The microphone is still open, so the pill keeps saying so: before,
+        // it went back to rest here with the capture still running.
         #expect(app.calls == [
-            .hidePill, .draw(.blocked), .log("audio tap failed: the converter refused the buffer"),
+            .draw(.blocked), .log("audio tap failed: the converter refused the buffer"),
         ], "\(app.calls)")
+        #expect(!cycle.showsFailure, "the slash lasts to the release, and the release redraws by the rule")
         #expect(app.recording, "the error does not stop the recording")
         app.calls = []
         #expect(send(.released, to: cycle, app))
