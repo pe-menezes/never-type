@@ -18,6 +18,17 @@
 /// whose answer a test can compare: the same split as `PasteTarget.decide(_:)`.
 public enum MenuLayout {
 
+    /// The Vocabulary item's title, with how many of each the person entered.
+    ///
+    /// The one title written here and not in the AppKit that draws it: the
+    /// counts were pasted into a plural in `main.swift`, the menu said
+    /// "1 terms, 1 replacements", and no test could read the result.
+    public static func vocabularyTitle(terms: Int, replacements: Int) -> String {
+        guard terms + replacements > 0 else { return "Vocabulary…" }
+        func count(_ n: Int, _ word: String) -> String { "\(n) \(word)\(n == 1 ? "" : "s")" }
+        return "Vocabulary (\(count(terms, "term")), \(count(replacements, "replacement")))…"
+    }
+
     /// Everything the menu asks about, as read at the moment it opens.
     ///
     /// Values, not the sources of them. Both permissions and the login item are

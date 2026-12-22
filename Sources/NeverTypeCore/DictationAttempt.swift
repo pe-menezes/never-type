@@ -18,13 +18,19 @@ public enum DictationAttempt: Equatable, Sendable {
     /// says it is waiting (audit D1, 2026-10-15).
     case showMicrophoneWaitingAlert
     case showAccessibilityWarning
+    /// Both permissions are in place and the model did not load. It loads only
+    /// at launch, so recording would spend the whole dictation and fail at the
+    /// end: until 2026-12-21 that is what happened, and the person learned it
+    /// only after speaking (decided that day by the person who uses the app).
+    case showModelWarning
     case waitForTranscription
 
     public static func decide(
         microphone: MicrophoneAccess,
         accessibilityAuthorized: Bool,
         isTranscribing: Bool = false,
-        microphoneRequestPending: Bool = false
+        microphoneRequestPending: Bool = false,
+        model: ModelState = .ready
     ) -> Self {
         guard !isTranscribing else { return .waitForTranscription }
         // Ahead of Accessibility, as at launch: its alert opens System Settings
@@ -35,13 +41,26 @@ public enum DictationAttempt: Equatable, Sendable {
         }
         guard accessibilityAuthorized else { return .showAccessibilityWarning }
         switch microphone {
-        case .authorized: return .startRecording
+        // Only with both permissions: their alerts have a way out the person
+        // can take now, and this one says to reopen, which fixes neither.
+        // Still loading, the model may be there by the release; without Metal
+        // it is slow and works. Both record as before.
+        case .authorized: return model == .notLoaded ? .showModelWarning : .startRecording
         case .notDetermined: return .requestMicrophoneAccess
         case .denied, .restricted: return .showMicrophoneWarning
         }
     }
 
     public var startsRecording: Bool { self == .startRecording }
+
+    /// The text of the alert the key shows without a model. `reason` is what
+    /// the load gave back (`TranscriberError`), which names the script to run
+    /// when there is one. The model loads only at launch, so the way out ends
+    /// with reopening the app.
+    public static func modelWarningText(reason: String) -> String {
+        "Recording did not start, because the transcription model did not load: \(reason). "
+            + "Once that is fixed, quit NeverType and open it again: the model only loads at launch."
+    }
 }
 
 /// Rejects recursive presentation while an AppKit modal loop is already active.

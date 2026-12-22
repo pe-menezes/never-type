@@ -29,6 +29,7 @@ struct DictationCycleTests {
         case readMicrophone
         case readAccessibility
         case readRequestPending
+        case readModel
         case readRecording
         case readMediaPause
         case readSamples
@@ -47,6 +48,7 @@ struct DictationCycleTests {
         case askMicrophoneAgain
         case microphoneWaitingAlert
         case microphoneAlert
+        case modelAlert
         case startRecording
         case stopRecording
         case cancelRecording
@@ -79,6 +81,7 @@ struct DictationCycleTests {
         var microphone: MicrophoneAccess = .authorized
         var accessibility = true
         var requestPending = false
+        var model: ModelState = .ready
         var recording = false
         var pauseEnabled = false
         var samples: [Float] = [Float](repeating: 0, count: 24_000)
@@ -109,6 +112,7 @@ struct DictationCycleTests {
         var microphoneAccess: MicrophoneAccess { calls.append(.readMicrophone); return microphone }
         var accessibilityGranted: Bool { calls.append(.readAccessibility); return accessibility }
         var microphoneRequestPending: Bool { calls.append(.readRequestPending); return requestPending }
+        var modelLoadState: ModelState { calls.append(.readModel); return model }
         var isRecording: Bool { calls.append(.readRecording); return recording }
         var mediaPauseEnabled: Bool { calls.append(.readMediaPause); return pauseEnabled }
         var recordedSamples: [Float] { calls.append(.readSamples); return samples }
@@ -129,6 +133,7 @@ struct DictationCycleTests {
         func askMicrophoneAgain() { calls.append(.askMicrophoneAgain) }
         func presentMicrophoneWaitingAlert() { calls.append(.microphoneWaitingAlert) }
         func presentMicrophoneAlert() { calls.append(.microphoneAlert) }
+        func presentModelAlert() { calls.append(.modelAlert) }
 
         func startRecording() throws {
             calls.append(.startRecording)
@@ -243,7 +248,7 @@ struct DictationCycleTests {
     /// What every key press does before the decision, in this order.
     private func readsBeforeDeciding(_ microphone: MicrophoneAccess, _ accessibility: Bool) -> [Call] {
         [.readMicrophone, .readAccessibility, .logPermissions(microphone, accessibility),
-         .watchPermissions, .readRequestPending]
+         .watchPermissions, .readRequestPending, .readModel]
     }
 
     /// A release whose transcription the test holds, with the list cleared
@@ -387,6 +392,86 @@ struct DictationCycleTests {
             .returned(false),
         ], "\(app.calls)")
         app.answerTranscription()
+    }
+
+    /// Decided on 2026-12-21 (never-type-nucleo part 2b): without a model the
+    /// key used to record, and the person only learned it had been for nothing
+    /// once the transcription failed. The shape of a permission refusal: the
+    /// slash, the line, `false` to the monitor, and the alert on the next
+    /// turn, so the monitor resets its latch before AppKit's modal loop runs.
+    /// The pill is left alone, as for a permission: the alert is on screen.
+    @Test("a model that did not load: slash and line, false, and only then its alert, with the pill left alone")
+    @MainActor
+    func pressWithoutModel() async {
+        let (cycle, app) = make()
+        app.model = .notLoaded
+        #expect(!send(.pressed, to: cycle, app))
+        await turns { app.calls.contains(.modelAlert) }
+        await drain()
+        #expect(app.calls == readsBeforeDeciding(.authorized, true) + [
+            .draw(.blocked),
+            .log("model not loaded: recording did not start"),
+            .returned(false),
+            .modelAlert,
+        ], "\(app.calls)")
+    }
+
+    /// Still loading, the model may be there by the release; without Metal it
+    /// is slow and works. Both record exactly as with a ready model.
+    @Test("a model still loading or without Metal records as before",
+          arguments: [ModelState.loading, .noMetal])
+    @MainActor
+    func pressWithModelLoadingOrOnTheCPU(model: ModelState) async {
+        let (cycle, app) = make()
+        app.model = model
+        #expect(send(.pressed, to: cycle, app))
+        await drain()
+        #expect(app.calls == readsBeforeDeciding(.authorized, true) + [
+            .startRecording, .readMediaPause, .tone(.started), .draw(.recording), .showPill,
+            .returned(true),
+        ], "\(model): \(app.calls)")
+    }
+
+    /// A permission missing comes first: its alert has a way out that works
+    /// now, and the model's would say to reopen, which fixes no permission.
+    @Test("without a model and without Accessibility, the Accessibility alert alone")
+    @MainActor
+    func pressWithoutModelNorAccessibility() async {
+        let (cycle, app) = make()
+        app.model = .notLoaded
+        app.accessibility = false
+        #expect(!send(.pressed, to: cycle, app))
+        await turns { app.calls.contains(.accessibilityAlert) }
+        await drain()
+        #expect(app.calls == readsBeforeDeciding(.authorized, false) + [
+            .draw(.blocked),
+            .log("Accessibility not granted: recording blocked before capturing audio"),
+            .returned(false),
+            .accessibilityAlert,
+        ], "\(app.calls)")
+    }
+
+    /// A key refused for the model is not a new dictation, so a failure on
+    /// show stays on show, the same as for a permission refusal (sabotage
+    /// C12 of the part 2 audit).
+    @Test("a press refused for the model leaves a failure on show where it is")
+    @MainActor
+    func pressWithoutModelKeepsTheFailure() async throws {
+        let (cycle, app) = make()
+        app.recording = true
+        app.answer = .failure(TranscriptionFailure(reason: "whisper returned -3"))
+        send(.released, to: cycle, app)
+        await turns { app.calls.contains(.pillFailed) }
+        await drain()
+        try #require(cycle.showsFailure, "\(app.calls)")
+
+        app.calls = []
+        app.model = .notLoaded
+        #expect(!send(.pressed, to: cycle, app))
+        await turns { app.calls.contains(.modelAlert) }
+        await drain()
+        #expect(cycle.showsFailure, "a refused press is not a new dictation")
+        #expect(!app.calls.contains(.hidePill) && !app.calls.contains(.showPill), "\(app.calls)")
     }
 
     // MARK: - b. A recorder that does not open
@@ -621,6 +706,33 @@ struct DictationCycleTests {
         await turns { app.calls.contains(.log("empty transcription — nothing to insert")) }
         await drain()
         #expect(!app.calls.contains(.pillFailed), "\(app.calls)")
+    }
+
+    /// Finding 1 of the part 2 audit: the error of a block that `stop()` still
+    /// drains reaches the cycle through a `Task`, after the release returned.
+    /// The release used to copy the flag, so a short dictation that came back
+    /// empty ended at rest, against the table. No dictation starts during a
+    /// transcription, so the flag read at the delivery is this dictation's.
+    @Test("a recorder error that arrives after the release still makes a short empty text a failure")
+    @MainActor
+    func recorderErrorAfterTheReleaseCounts() async throws {
+        let (cycle, app) = make()
+        app.samples = [Float](repeating: 0, count: 8_000)
+        app.answer = .success(("", 95))
+        send(.pressed, to: cycle, app)
+        try await holdATranscription(cycle, app)
+        cycle.recorderFailed("could not write audio: the disk is full")
+        app.answerTranscription()
+        await turns { app.calls.last == .hidePill && app.calls.contains(.pillFailed) }
+        await drain()
+        #expect(app.calls == [
+            .draw(.blocked),
+            .log("could not write audio: the disk is full"),
+            .applyReplacements(""),
+            .log("transcribed in 95 ms: 0 chars"),
+            .hidePill, .settleIcon(transcribing: false),
+            .log("empty transcription — nothing to insert"),
+        ] + Self.briefFailure, "\(app.calls)")
     }
 
     // MARK: - g. The four insertion outcomes

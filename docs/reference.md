@@ -147,6 +147,17 @@ showing the recording, because the microphone is still open. A refusal from the
 menu (**Start NeverType with macOS**, **Check for Updates…**) and a missing
 permission slash only the menu bar icon.
 
+Pressing the key when the model did not load at launch does not record. With
+both permissions granted, the menu bar icon is slashed, the log says
+`model not loaded: recording did not start`, and an alert with one button, OK,
+says that recording did not start, gives the reason the load gave (the same
+text as the "Model:" line under Option, which names the script to run when
+there is one), and says to quit NeverType and open it again once that is
+fixed, because the model only loads at launch. The orb does not change, as for
+a missing permission. A missing permission comes first: its alert has a way
+out that works with the app open. While the model is still loading, and
+without Metal, the key records as before.
+
 The pill stays on screen the whole time, idle included, and serves as a
 heartbeat, since a windowless app that dies leaves the screen looking exactly as
 before. It is born in the bottom right corner and it is draggable. Drop it near
@@ -288,7 +299,8 @@ Quit NeverType             ⌘Q
 - **Vocabulary…**: opens the vocabulary window, with two tabs (**Vocabulary**,
   for the terms, and **Replacements**), plus and minus buttons, and a save on
   every edited cell. Closing gives the focus back to the app you were in, and
-  the counts show up in the item itself.
+  the counts show up in the item itself, as in `Vocabulary (1 term,
+  3 replacements)…`.
 - **Always Show Pill**: on by default. Off, the floating pill appears only while
   you dictate and goes away the moment the text lands, and it comes back on its
   own to show a failure. What that costs is on the
@@ -427,7 +439,15 @@ key down.
 Two launch failures open with the icon slashed. The ggml device enumeration at
 launch may list no Metal device, and the model may fail to load. Both say so in
 the log, and on the "Model:" line under Option. Neither granting a permission
-nor finishing a dictation clears this slash. Neither changes the orb.
+nor finishing a dictation clears this slash. Neither changes the orb. Without
+Metal the key records and transcribes on the CPU; without a model it does not
+record, and says why (above, next to the orb's failures).
+
+A history or vocabulary that cannot be read at launch is a third: the file is
+set aside or, if that fails, left untouched (below, under What stays on disk),
+and the log has one line for each, with the file names and the error, never
+the contents. The app reads both only once it holds the instance lock, so a
+second copy opened at the same time quits before touching either.
 
 ## What stays on disk
 

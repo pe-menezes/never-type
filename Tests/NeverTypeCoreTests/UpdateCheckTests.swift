@@ -299,17 +299,21 @@ struct UpdateCheckTests {
 
     // MARK: - The runner, with real processes
 
+    /// The process lasts 60 s and the bound is 30 s, against a 0.3 s timeout:
+    /// with a 5 s process and a 2 s bound, a loaded machine failed this once
+    /// in two runs at 2.53 s (never-type-nucleo part 2 audit). A process that
+    /// is not cut still lasts twice the bound.
     @Test("a command that never ends is cut at the timeout and says so")
     func timeout() async {
         let clock = ContinuousClock()
         let start = clock.now
 
-        let result = await UpdateCheck.run("/bin/sleep", ["5"], timeout: .milliseconds(300), environment: [:])
+        let result = await UpdateCheck.run("/bin/sleep", ["60"], timeout: .milliseconds(300), environment: [:])
 
         let elapsed = clock.now - start
         #expect(result.status != 0)
         #expect(result.output.contains("timed out"), "got: \(result.output)")
-        #expect(elapsed < .seconds(2), "took \(elapsed): the process was not cut at the timeout")
+        #expect(elapsed < .seconds(30), "took \(elapsed): the process was not cut at the timeout")
     }
 
     @Test("a helper that outlives the process does not hold the timeout open")
@@ -323,14 +327,15 @@ struct UpdateCheckTests {
         // helper left alive would hold the read for as long as it lives — 25 s
         // in the probe, against a 0.3 s timeout. It does not, because `Process`
         // gives the child a process group of its own and `terminate()` signals
-        // the group.
-        let result = await UpdateCheck.run("/bin/sh", ["-c", "/bin/sleep 3 & exec /bin/sleep 5"],
+        // the group. Both last 60 s against a 30 s bound, for the reason
+        // given on `timeout`.
+        let result = await UpdateCheck.run("/bin/sh", ["-c", "/bin/sleep 60 & exec /bin/sleep 60"],
                                            timeout: .milliseconds(300), environment: [:])
 
         let elapsed = clock.now - start
         #expect(result.status != 0)
         #expect(result.output.contains("timed out"), "got: \(result.output)")
-        #expect(elapsed < .seconds(2), "took \(elapsed): the helper kept the pipe open past the timeout")
+        #expect(elapsed < .seconds(30), "took \(elapsed): the helper kept the pipe open past the timeout")
     }
 
     @Test("a command that ends returns its status and output whole")

@@ -31,6 +31,8 @@ public protocol DictationSurroundings: AnyObject {
     var microphoneAccess: MicrophoneAccess { get }
     var accessibilityGranted: Bool { get }
     var microphoneRequestPending: Bool { get }
+    /// How the model load ended, `.loading` until it does.
+    var modelLoadState: ModelState { get }
     var isRecording: Bool { get }
     var mediaPauseEnabled: Bool { get }
     var recordedSamples: [Float] { get }
@@ -50,6 +52,7 @@ public protocol DictationSurroundings: AnyObject {
     func askMicrophoneAgain()
     func presentMicrophoneWaitingAlert()
     func presentMicrophoneAlert()
+    func presentModelAlert()
 
     // The recorder and the media.
     func startRecording() throws
@@ -112,8 +115,9 @@ public final class DictationCycle {
     /// key pressed during the hold".
     private var latched = false
 
-    /// Set by `recorderFailed` and read when the text comes back empty: an
-    /// empty text after a recorder error is a failure, however short.
+    /// Set by `recorderFailed` and read when the text comes back empty, at the
+    /// delivery: an empty text after a recorder error is a failure, however
+    /// short, and the error may arrive after the release.
     private var recorderErrored = false
 
     /// A failure that stays on the icon and the pill until a dictation starts
@@ -163,7 +167,8 @@ public final class DictationCycle {
                 microphone: microphone,
                 accessibilityAuthorized: accessibility,
                 isTranscribing: transcriptionSession.isTranscribing,
-                microphoneRequestPending: surroundings.microphoneRequestPending
+                microphoneRequestPending: surroundings.microphoneRequestPending,
+                model: surroundings.modelLoadState
             ) {
             case .waitForTranscription:
                 surroundings.writeLog("transcription in progress: wait for the result before recording again")
@@ -199,6 +204,16 @@ public final class DictationCycle {
                 surroundings.writeLog("microphone \(microphone.rawValue): recording blocked before capturing audio")
                 Task { @MainActor [weak self] in
                     self?.surroundings.presentMicrophoneAlert()
+                }
+                return false
+            case .showModelWarning:
+                // The shape of a permission refusal, and like one it leaves
+                // the pill and any failure on show alone: the alert is on
+                // screen, and a refused press is not a new dictation.
+                surroundings.drawIcon(.blocked)
+                surroundings.writeLog("model not loaded: recording did not start")
+                Task { @MainActor [weak self] in
+                    self?.surroundings.presentModelAlert()
                 }
                 return false
             case .startRecording:
@@ -309,7 +324,6 @@ public final class DictationCycle {
         surroundings.pillTranscribing()
         let samples = surroundings.recordedSamples
         guard let session = transcriptionSession.begin() else { return false }
-        let recorderErrored = self.recorderErrored
         surroundings.writeLog("recorded: \(samples.count) samples (\(String(format: "%.1f", Double(samples.count) / AudioSpec.sampleRate)) s)")
         Task {
             // The closure is called on the actor's thread, so the hop to
@@ -345,8 +359,7 @@ public final class DictationCycle {
                 // two-second slash. Without it, a slash that arrived during
                 // the transcription was lost (audit B7 of part 1b).
                 self.surroundings.settleIconAtRest()
-                self.deliver(corrected, to: destination, samples: samples.count,
-                             recorderErrored: recorderErrored)
+                self.deliver(corrected, to: destination, samples: samples.count)
             case .failure(let failure):
                 // Visible signal: without this the dictation vanished in
                 // silence: the icon is already back at rest, the app has
@@ -439,7 +452,7 @@ public final class DictationCycle {
     }
 
     /// Puts the text where it goes: the cursor, or only the history.
-    private func deliver(_ text: String, to destination: Destination, samples: Int, recorderErrored: Bool) {
+    private func deliver(_ text: String, to destination: Destination, samples: Int) {
         guard !text.isEmpty else {
             surroundings.writeLog("empty transcription — nothing to insert")
             // From a second of audio on, an empty text is a failure: the app
@@ -447,6 +460,13 @@ public final class DictationCycle {
             // needs to know nothing came out. Under a second is a tap or a key
             // held by mistake, and stays at rest.
             // Counted in samples, so a test needs no clock.
+            //
+            // The recorder's flag is read here, not copied at the release: the
+            // error of a block `stop()` still drains arrives through a `Task`
+            // after the release returned, and a copy made then missed it, so a
+            // short dictation that came back empty ended at rest (finding 1 of
+            // the never-type-nucleo part 2 audit). No dictation starts during a
+            // transcription, so the flag is still this dictation's.
             if Double(samples) >= AudioSpec.sampleRate || recorderErrored {
                 failBriefly()
             }
