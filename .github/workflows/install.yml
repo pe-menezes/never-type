@@ -53,7 +53,7 @@
 #   that blocks Hugging Face, copying the model from another machine, and
 #   macOS 14.
 # - Most apps this user cannot replace: a /Applications without write with the
-#   app inside, a ~/Applications without write, an app of another account in
+#   app inside, a ~/Applications without write, an app without write in
 #   ~/Applications, and update.sh stopping before its fetch. Two copies at once
 #   too. scripts/test-install-scripts.py covers them with temporary folders,
 #   and no runner here starts that way. Neither does an update of an app that
@@ -575,7 +575,7 @@ jobs:
           - xcode-select --install: the runner already has the Command Line Tools, plus git and a full Xcode that only stops being the selected one. Any other tool the system already ships goes unproven too, such as /usr/bin/openssl, used by scripts/build-app.sh to make the signing certificate.
           - Metal speed: the GPU here is an Apple Paravirtual device.
           - The bench (scripts/setup-bench.sh, with Homebrew and Python), a network that blocks Hugging Face, copying the model from another machine, and macOS 14.
-          - Most apps this user cannot replace (a /Applications without write with the app inside, a ~/Applications without write, an app of another account in ~/Applications, update.sh stopping before its fetch), two copies at once, and an update of an app that lives in ~/Applications: scripts/test-install-scripts.py covers them with temporary folders. The root-owned app of the update job stands in for a second account, which no runner has.
+          - Most apps this user cannot replace (a /Applications without write with the app inside, a ~/Applications without write, an app without write in ~/Applications, update.sh stopping before its fetch), two copies at once, and an update of an app that lives in ~/Applications: scripts/test-install-scripts.py covers them with temporary folders. The root-owned app of the update job stands in for a second account, which no runner has.
           - The commit under test installed from scratch into /Applications, the path of every new person with an administrator: macos-26 installs it into ~/Applications, and macos-15 installs the previous commit into /Applications and then updates it.
           EOF
           } >> "$GITHUB_STEP_SUMMARY"

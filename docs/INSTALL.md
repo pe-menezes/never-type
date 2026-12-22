@@ -132,12 +132,12 @@ compiling, in either folder, and it is a **STOP AND ASK**:
   fails as well.
 
 Nothing is touched, and the message says which of the two it is, who owns the
-app, and the ways out: use the version that is there, since this user needs
-only the model and `bash scripts/fetch-model.sh` gets it; update it from the
-account it belongs to; or someone who administers the Mac removes it, after
-which `bash scripts/install.sh` installs a new one and macOS may ask for
-Accessibility again. Which one is the person's call. With a second copy in
-`~/Applications`, the message names it too.
+app when it is another account, and the ways out: use the version that is
+there, since this user needs only the model and `bash scripts/fetch-model.sh`
+gets it; update it from the account it belongs to; or someone who administers
+the Mac removes it, after which `bash scripts/install.sh` installs a new one
+and macOS may ask for Accessibility again. Which one is the person's call. With
+a second copy in `~/Applications`, the message names it too.
 
 With a copy in each folder and `/Applications` writable, the scripts update the
 one in `/Applications` and say where the other is. No script deletes it.

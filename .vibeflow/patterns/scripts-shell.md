@@ -78,16 +78,18 @@ jeito mais certo de a pessoa desistir:
 
 *Fotografia de antes de 22/12/2026. Hoje a mesma conferência é
 `locate_app || fail "$APP_ERROR"`, de `app-location.sh`, no começo do
-`install.sh` e antes do `git fetch` do `update.sh`: sem escrita e sem app
-instalado, segue em `~/Applications`; com o app em `/Applications` sem escrita,
-para com as duas saídas. A regra é a mesma, o caro vem depois.*
+`install.sh` e antes do `git fetch` do `update.sh`: sem app instalado e sem
+escrita em `/Applications`, segue em `~/Applications`; com o app instalado e
+sem escrita nele ou na pasta dele, para e diz o que dá para fazer. A regra é a
+mesma, o caro vem depois.*
 
 **O lugar do app vem de uma resposta só.** Os três scripts leem
 `app-location.sh`; nenhum escreve `/Applications` por conta própria. O app
-instalado é trocado onde está e nunca muda de pasta (a Acessibilidade é do app
-naquele lugar), e a segunda cópia é avisada, nunca apagada. Teste da troca de
-`/Applications` em cópia usa a regex de `test-install-scripts.py`, que não pega
-`$HOME/Applications` nem `~/Applications`.
+instalado é trocado onde está, ou não é trocado, e nunca muda de pasta (a
+Acessibilidade é do app naquele lugar), e a segunda cópia é avisada, nunca
+apagada. Teste da troca de `/Applications` em cópia usa a regex de
+`test-install-scripts.py`, que não pega `$HOME/Applications` nem
+`~/Applications`.
 
 **Esperar por evento, não por relógio:**
 

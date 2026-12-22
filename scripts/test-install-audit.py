@@ -639,6 +639,49 @@ class InstalledAppIsTheBuildTests(AuditCase):
         self.swap_twice(self.user_apps)
 
 
+class OwnerIsTheAppsTests(AuditCase):
+    """The stop for an app this user cannot replace names the owner of the app,
+    not of its folder: /Applications belongs to root on every Mac, and the way
+    out is the account that installed the app. stat answers a different owner
+    for the app and for everything else, so taking it from the folder shows."""
+
+    def setUp(self):
+        super().setUp()
+        self.copy_with_applications('install.sh')
+        self.stub_build_app()
+        self.copy_fetch_model(base.refused_url())
+        base.sparse_model(self.dest)
+        (self.state / 'running').write_text('')
+        self.app = self.bundle(self.apps)
+        base.write_executable(self.stubs / 'stat', '''
+if [ "$#" -eq 2 ] && [ "$1" = "-f%%Su" ]; then
+  if [ "$2" = "%s" ]; then echo someone-else; else echo root; fi
+  exit 0
+fi
+exec /usr/bin/stat "$@"''' % self.app)
+
+    def assert_owner_named(self, code, out):
+        self.assertNotEqual(code, 0, out)
+        self.assertEqual(self.stub_calls('build-app.sh'), [], 'it compiled before stopping')
+        self.assertEqual(self.marker(self.apps), 'old')
+        error = base.last_error(out)
+        self.assertIn('- Update it from the account it belongs to, someone-else.', error)
+        self.assertNotIn('belongs to root', error)
+        return error
+
+    def test_an_app_that_refuses_writing_names_its_own_owner(self):
+        self.read_only(self.app)
+        code, out = self.run_script('install.sh')
+        error = self.assert_owner_named(code, out)
+        self.assertIn('this user cannot write in it, and it belongs to someone-else.', error)
+
+    def test_a_folder_that_refuses_writing_still_names_the_owner_of_the_app(self):
+        self.read_only(self.apps)
+        code, out = self.run_script('install.sh')
+        error = self.assert_owner_named(code, out)
+        self.assertIn('this user cannot write in %s.' % self.apps, error)
+
+
 class UpdateAuditTests(AuditCase):
     """scripts/update.sh, running install.sh and verify-install.sh after its pull."""
 

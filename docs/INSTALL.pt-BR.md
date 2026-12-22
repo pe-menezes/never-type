@@ -129,12 +129,13 @@ pastas, e é **PARE E PERGUNTE**:
   Acessibilidade da conta a que ele pertence; no macOS 15 a renomeação também
   falha.
 
-Nada é tocado, e a mensagem diz qual dos dois é, de quem é o app e as saídas:
-usar a versão que está lá, porque este usuário só precisa do modelo e
-`bash scripts/fetch-model.sh` o busca; atualizar pela conta a que ele pertence;
-ou quem administra o Mac o apaga, e então `bash scripts/install.sh` instala um
-novo e o macOS pode pedir a Acessibilidade de novo. Qual delas é decisão da
-pessoa. Com uma segunda cópia em `~/Applications`, a mensagem diz onde ela está.
+Nada é tocado, e a mensagem diz qual dos dois é, de quem é o app quando ele é
+de outra conta, e as saídas: usar a versão que está lá, porque este usuário só
+precisa do modelo e `bash scripts/fetch-model.sh` o busca; atualizar pela conta
+a que ele pertence; ou quem administra o Mac o apaga, e então
+`bash scripts/install.sh` instala um novo e o macOS pode pedir a Acessibilidade
+de novo. Qual delas é decisão da pessoa. Com uma segunda cópia em
+`~/Applications`, a mensagem diz onde ela está.
 
 Com uma cópia em cada pasta e `/Applications` aceitando escrita, os scripts
 atualizam a de `/Applications` e dizem onde está a outra. Nenhum script a apaga.
