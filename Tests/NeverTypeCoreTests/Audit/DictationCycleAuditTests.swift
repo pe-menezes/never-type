@@ -51,10 +51,11 @@ struct DictationCycleAuditTests {
         func presentMicrophoneAlert() {}
         func presentModelAlert() {}
         func startRecording() throws { recording = true }
-        func stopRecording() -> URL? {
+        func stopRecording() -> RecordingEnd? {
             recording = false
-            return URL(fileURLWithPath: "last.wav")
+            return RecordingEnd(file: .complete, errored: false, samples: samples.count)
         }
+        func keepRecording(_ file: RecordingEnd.File, as place: KeptAudio.Place) -> String? { nil }
         func cancelRecording() { recording = false }
         func pauseMedia() -> MediaPause.Start { .nothingPlaying }
         func resumeMedia() async -> MediaPause.End { .nothingToResume }

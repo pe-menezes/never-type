@@ -135,13 +135,15 @@ as the orb says so:
 |---|---|
 | The transcription failed | Until the next dictation starts recording |
 | The recorder did not open | Until the next dictation starts recording |
-| The recorder gave no recording back when it stopped (the log has a line, and the recorder's own error follows) | Until the next dictation starts recording |
+| The recorder had an error and no sample at all when it stopped (the log has a line, and the recorder's own error follows) | Until the next dictation starts recording |
 | The text could not go in (secure input, no editable field, the paste failed) | Two seconds |
 | An empty transcription from one second of audio on, or after a recorder error | Two seconds |
 
-A recording the menu ended fails the same way. The end of an older two-second
-failure never takes away a newer one, a dictation that has started since, or a
-failure that lasts until the next recording. A recorder error in the middle of
+A transcription that failed keeps its audio in `pending/`, under the name its
+log line gives, until it becomes text or you delete it (below, under What
+stays on disk). A recording the menu ended fails the same way. The end of an
+older two-second failure never takes away a newer one, a dictation that has
+started since, or a failure that lasts until the next recording. A recorder error in the middle of
 a recording slashes the menu bar icon until the release, and the orb keeps
 showing the recording, because the microphone is still open. A refusal from the
 menu (**Start NeverType with macOS**, **Check for Updates…**) and a missing
@@ -268,6 +270,7 @@ Pause Media While Dictating
 ──────────────
 Copy Last Transcription
 History (30)               >
+Clear History…
 ──────────────
 Start NeverType with macOS
 Check for Updates…
@@ -360,8 +363,16 @@ Quit NeverType             ⌘Q
   preview in the tooltip.
 - **History**: the last 30, most recent first, with the time and a 44-character
   preview. The submenu appears from the second one on, clicking copies, and the
-  full text is in the tooltip. **Clear History** deletes `historico.json` and
-  `last.wav`.
+  full text is in the tooltip.
+- **Clear History…**: at the root, under the history block, whenever anything
+  of what you said is kept: a transcription, `last.wav`, audio in `pending/`, a
+  set-aside `historico.unreadable-*.json`, or a `recording.wav` left with no
+  dictation running. It asks first, with how many transcriptions and how many
+  recordings that never became text it deletes; **Cancel**, Esc and closing
+  the alert delete nothing. It deletes everything under What stays on disk
+  that holds what you said, but never the `recording.wav` of a dictation that
+  is recording or being transcribed. Afterwards it checks: a file it could not
+  delete gets a log line and an alert with its name.
 - **Start NeverType with macOS**: the app checks its own path when you click,
   since the login item must point at `/Applications` or `~/Applications`. A copy
   running from any other folder is turned down with a log line that says to
@@ -446,8 +457,13 @@ record, and says why (above, next to the orb's failures).
 A history or vocabulary that cannot be read at launch is a third: the file is
 set aside or, if that fails, left untouched (below, under What stays on disk),
 and the log has one line for each, with the file names and the error, never
-the contents. The app reads both only once it holds the instance lock, so a
-second copy opened at the same time quits before touching either.
+the contents. This problem leaves the icon as it is. The app reads both only
+once it holds the instance lock, so a second copy opened at the same time
+quits before touching either. The same goes for a `recording.wav` left by a
+session that ended mid-dictation: after the lock and the log, it gets its
+header repaired and moves to `pending/`, with a line in the log. Nothing is
+transcribed on its own at launch, because an audio that brought the app down
+would bring it down at every launch.
 
 ## What stays on disk
 
@@ -458,16 +474,20 @@ account and filesystem protections.
 | | |
 |---|---|
 | `historico.json` | the last 30 transcriptions |
-| `last.wav` | the last dictation's audio, overwritten on every recording. Cancelling a dictation leaves no file. The transcription runs on the samples in memory, and the WAV is a debugging artifact |
+| `recording.wav` | the dictation being recorded or transcribed. The transcription runs on the samples in memory, and this file is their backup copy: a file or folder that fails to open, or a write that fails, never stops or shortens a dictation: the menu bar icon is slashed until the release, and the log says the file failed and the recording went on. A converter that does not open still stops the recording. Cancelling, or a microphone that does not open, leaves no file |
+| `last.wav` | the audio of the last dictation that became text or came back empty, which replaces the one before only once the text is in the history and delivered. A recording with no samples, or a cancelled one, leaves the previous `last.wav` |
+| `pending/<YYYYMMDD-HHMMSS>.wav` | the audio of a dictation whose transcription failed, or of one the app died in (moved at the next launch), kept until it becomes text or you delete it. The name is the date of the file's last write, with a numeric suffix when taken; nothing in this folder is overwritten. Every file that enters it has its WAV header repaired; one that is not a WAV goes as it is. The log line of the failure gives the name. Each minute of dictation is about 1.9 MB. A rename that fails leaves the file as `recording.wav`, with a log line, and the next dictation moves it to `pending/` before opening its own |
 | `nevertype.log` | the session's diagnostics, truncated on every launch. It keeps the time and size of each transcription, never the text |
 | `vocabulario.json` | the terms and replacements you entered |
 | `historico.unreadable-<date>.json`, `vocabulario.unreadable-<date>.json` | a history or vocabulary that existed and could not be read at launch, renamed aside before anything was saved over it, with the date and time it was found. The list starts empty. If the rename fails, the original stays where it was and nothing is saved over it until the app quits |
 | `.instance.lock` | an empty file held locked while the app runs, so a second copy quits at launch |
 | `models/` | the model, 547 MB, and its local `.sha256` receipt |
 
-**Clear History** deletes `historico.json`, the set-aside
-`historico.unreadable-*.json` and `last.wav`, the files that hold what you said.
-A set-aside vocabulary stays.
+**Clear History…** deletes `historico.json`, the set-aside
+`historico.unreadable-*.json`, `last.wav`, the audio in `pending/` and a
+`recording.wav` no dictation is using, the files that hold what you said. In
+`pending/` it counts and deletes only the names it gives. A set-aside
+vocabulary stays.
 
 Outside that folder, `UserDefaults` holds nine keys: the trigger, hands-free
 and its second key, the sounds toggle, the pill's position and whether it is

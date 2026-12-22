@@ -80,10 +80,13 @@ Terminal and runs `scripts/update.sh` there; the app never updates itself from
 the inside. Build, model setup and update scripts download source code,
 dependencies and model files when you run them.
 
-NeverType stores the last 30 transcriptions, the last dictation's audio, your
-vocabulary and a diagnostic log in `~/Library/Application Support/NeverType/`,
-without app-level encryption. The log records transcription timing and size,
-not the text. **Clear History** deletes the stored transcriptions and audio.
+NeverType stores the last 30 transcriptions, the last dictation's audio, the
+audio of each dictation whose transcription failed (kept until it becomes text
+or you delete it), your vocabulary and a diagnostic log in
+`~/Library/Application Support/NeverType/`, without app-level encryption. The
+log records transcription timing and size, not the text. **Clear History…**, at
+the root of the menu, asks first and then deletes the stored transcriptions and
+audio, and tells you if a file could not be deleted.
 
 Insertion uses the clipboard. By default, the previous clipboard contents are
 restored after 0.6 s, provided the clipboard has not changed in the meantime.

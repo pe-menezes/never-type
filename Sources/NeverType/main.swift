@@ -2,17 +2,24 @@ import AppKit
 import AVFoundation
 import NeverTypeCore
 
-/// Where the audio of the last recording lives: a single file, overwritten on
-/// every dictation. Transcription does not read from here — it uses the samples
-/// kept in memory (`recorder.lastSamples`); the WAV is a debugging artifact.
+/// The app's folder, `~/Library/Application Support/NeverType/`. Transcription
+/// does not read audio from here: it uses the samples kept in memory
+/// (`recorder.lastSamples`). The WAV is the dictation's backup copy, kept until
+/// it becomes text (`KeptAudio`, since 2026-12-21; before, a dictation whose
+/// transcription failed was lost).
 ///
-/// It is not the only copy of what you said that stays on disk, and this comment
-/// once claimed otherwise (backlog D4). In the same directory,
-/// `~/Library/Application Support/NeverType/`, there are:
+/// What stays on disk is more than one copy of what you said, and this comment
+/// once claimed otherwise (backlog D4). In this folder there are:
 ///
-/// - `last.wav` — the audio of the last dictation, overwritten on every
-///   recording. "Clear History" deletes it (since 2026-08-29; before that it was
+/// - `recording.wav`: the dictation recording or being transcribed. One left
+///   with no dictation, by a crash or a rename that failed, goes to `pending/`.
+/// - `last.wav`: the audio of the last dictation that became text or came back
+///   empty, replaced by the next one. A cancelled dictation leaves the one
+///   before. "Clear History" deletes it (since 2026-08-29; before that it was
 ///   left behind).
+/// - `pending/<date>.wav`: the audio of each dictation whose transcription
+///   failed, and of one the app died in, kept until it becomes text or the
+///   person deletes it with "Clear History".
 /// - `historico.json` — the last 30 transcriptions, in plain text
 ///   (`TranscriptHistory`). "Clear History" deletes it.
 /// - `nevertype.log` — session diagnostics, truncated on every launch. Keeps the
@@ -29,9 +36,9 @@ import NeverTypeCore
 /// Off disk: the text goes through the clipboard to be pasted (restored
 /// afterwards, marked as concealed for clipboard managers); what the user copies
 /// from the menu goes without the mark (`copy(_:)`).
-private func lastRecordingURL() -> URL {
+private func appFolderURL() -> URL {
     let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-    return base.appendingPathComponent("NeverType/last.wav")
+    return base.appendingPathComponent("NeverType")
 }
 
 /// Owner of the model, loaded once and kept warm.
@@ -182,7 +189,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// the process changes it, and the resting icon needs it so a permission
     /// granted never hides a model that failed (audit L6 of part 1).
     private var modelState = ModelState.loading
-    private let recorder = AudioRecorder(destination: lastRecordingURL())
+    /// The names and passages of the audio on disk. Making it reads nothing:
+    /// the recovery of a `recording.wav` runs at launch, after the lock.
+    private let keptAudio = KeptAudio(folder: appFolderURL())
+    /// An older `recording.wav` in the way goes to `pending/` before each
+    /// dictation opens the file, and one that cannot move is never written over.
+    private lazy var recorder = AudioRecorder(destination: keptAudio.recordingURL,
+                                              makeRoom: { [kept = keptAudio] in kept.makeRoom() })
     private let media = MediaPause()
     private let menu = NSMenu()
     private let overlay = RecordingOverlay()
@@ -214,9 +227,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Read in `applicationDidFinishLaunching`, after the instance lock, and
     /// never before: both read the person's file when they are made, and set
     /// aside one they cannot read. As values of the delegate they were made
-    /// before the lock, so a second copy launched together with the first
-    /// could set a file aside and quit, leaving the first saving to a name
-    /// that was no longer there. Nothing uses them before launch ends.
+    /// before the lock, so two copies launched together both read a file that
+    /// could not be read, one set it aside, the other's rename failed, and that
+    /// copy saved nothing until it was reopened (`UnreadableFile.Load.blocked`).
+    /// Nothing uses them before launch ends.
     private var vocabulary: Vocabulary!
     private lazy var vocabularyWindow = VocabularyWindow(vocabulary: vocabulary)
     private let capturePanel = TriggerCapturePanel()
@@ -282,6 +296,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for problem in [history.loadProblem, vocabulary.loadProblem] {
             if let problem { log(problem) }
         }
+        // After the lock, because a second copy would take the first's
+        // recording in progress, and after the log, so the line is in this
+        // session's. Nothing is transcribed here: an audio that brings the app
+        // down would bring it down at every launch.
+        if let line = keptAudio.recover() { log(line) }
         removeLegacyTranscriptFile()
         storeFirstPauseMedia(ranBefore: ranBefore)
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -620,18 +639,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         log("pill: \(overlay.alwaysVisible ? "always visible" : "shown only while dictating")")
     }
 
+    /// One click from the root of the menu since 2026-12-21, so it asks
+    /// first, with how much goes. Behind the gate of the other alerts, and
+    /// done with it before the alert of what is left, so that one is never
+    /// silenced by the question.
+    private func askToClear(transcriptions: Int, pendingAudio: Int) -> Bool {
+        guard permissionAlertGate.begin() else { return false }
+        defer { permissionAlertGate.end() }
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Clear History?"
+        alert.informativeText = MenuLayout.clearQuestion(transcriptions: transcriptions, pendingAudio: pendingAudio)
+        alert.addButton(withTitle: "Delete").hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    /// Deletes every copy of what the person said: the transcriptions, the
+    /// set-aside histories, `last.wav`, the audio in `pending/` and a
+    /// `recording.wav` no dictation is using. Until 2026-08-29 this item deleted
+    /// only the text and left `last.wav` behind, and until 2026-12-21 a file it
+    /// could not delete stayed in silence.
     @objc private func clearHistory() {
-        history.clear()
-        // The audio is the other copy of what the user said, and it is the whole
-        // recording. Until 2026-08-29 this item deleted only the text and left
-        // `last.wav` behind. In hands-free mode the menu opens with a recording
-        // in progress: then the open file is the current dictation's, and the
-        // recorder refuses to delete it.
-        if recorder.discardLastRecording() {
-            log("history cleared, and last.wav with it")
-        } else {
-            log("history cleared; last.wav kept — a recording is in progress")
+        let transcriptions = history.entries.count
+        let pendingAudio = keptAudio.pendingAudio().count
+        guard askToClear(transcriptions: transcriptions, pendingAudio: pendingAudio) else {
+            log("clear history: not confirmed, nothing deleted")
+            return
         }
+        // Read after the question, which a dictation can start behind. In
+        // hands-free mode the menu opens with a recording in progress, and its
+        // file and samples are the dictation the person is making.
+        let dictating = recorder.isRecording || cycle.isTranscribing
+        recorder.forgetLastSamples()
+        let left = history.clear() + keptAudio.clear(includingRecording: !dictating)
+        guard !left.isEmpty else {
+            log("history cleared: \(transcriptions) transcriptions and \(pendingAudio) audio files not yet transcribed"
+                + (dictating ? "; the dictation in progress is kept" : ""))
+            return
+        }
+        let names = MenuLayout.leftoverNames(left, in: keptAudio.folder)
+        log("history cleared, but these could not be deleted: \(names.joined(separator: ", "))")
+        showClearLeftoversAlert(names)
+    }
+
+    /// What "Clear History" could not delete, by name: it used to stay in
+    /// silence, with the person believing it was gone.
+    private func showClearLeftoversAlert(_ names: [String]) {
+        guard permissionAlertGate.begin() else { return }
+        defer { permissionAlertGate.end() }
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Some files could not be deleted"
+        alert.informativeText = MenuLayout.leftoverText(names)
+        alert.addButton(withTitle: "OK")
+        _ = alert.runModal()
     }
 
     private func copy(_ text: String) {
@@ -852,6 +916,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // text this menu just stopped opening with.
             showsDiagnostics: NSEvent.modifierFlags.contains(.option),
             historyCount: history.entries.count,
+            // A `recording.wav` counts only with no dictation using it.
+            keptFiles: keptAudio.holdsAudio(includingRecording: !(recorder.isRecording || cycle.isTranscribing))
+                || !history.setAsideCopies.isEmpty,
             triggerLabel: monitor.trigger.label,
             handsFreeEnabled: monitor.handsFreeEnabled,
             handsFreeKeyLabel: monitor.handsFreeTrigger?.label,
@@ -944,6 +1011,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let item = NSMenuItem(title: "History (\(count))", action: nil, keyEquivalent: "")
             item.submenu = historyMenu()
             return item
+
+        case .clearHistory:
+            return action("Clear History…", #selector(clearHistory))
 
         case .model:
             return disabled("Model: \(modelStatus)")
@@ -1041,8 +1111,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             line.toolTip = entry.text
             submenu.addItem(line)
         }
-        submenu.addItem(.separator())
-        submenu.addItem(action("Clear History", #selector(clearHistory)))
         return submenu
     }
 
@@ -1248,9 +1316,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
-    static let logURL = lastRecordingURL()
-        .deletingLastPathComponent()
-        .appendingPathComponent("nevertype.log")
+    static let logURL = appFolderURL().appendingPathComponent("nevertype.log")
 
     /// Creates the log, or truncates the previous launch's, and answers
     /// whether there was one.
@@ -1374,12 +1440,16 @@ extension AppDelegate: DictationSurroundings {
         try recorder.start()
     }
 
-    func stopRecording() -> URL? {
+    func stopRecording() -> RecordingEnd? {
         recorder.stop()
     }
 
     func cancelRecording() {
         recorder.cancel()
+    }
+
+    func keepRecording(_ file: RecordingEnd.File, as place: KeptAudio.Place) -> String? {
+        keptAudio.keep(file, as: place)
     }
 
     func pauseMedia() -> MediaPause.Start {

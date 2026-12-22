@@ -170,6 +170,52 @@ extension AVAudioPCMBuffer {
     }
 }
 
+/// How a recording ended, as the recorder saw it: what the file holds, whether
+/// anything went wrong, and how many samples are in memory.
+///
+/// The cycle decides from this, at the release. `stop()` used to give a `nil`
+/// URL when closing the file failed, and the dictation was dropped with every
+/// sample still in memory.
+public struct RecordingEnd: Equatable, Sendable {
+    public enum File: Equatable, Sendable {
+        /// Everything in memory is in `recording.wav` too.
+        case complete
+        /// The file failed midway: it holds what was written before.
+        case incomplete
+        /// No file this dictation: it did not open, or an older one was in the way.
+        case none
+    }
+
+    public let file: File
+    /// A write, a conversion, the file or its folder: any error this dictation.
+    public let errored: Bool
+    public let samples: Int
+
+    public init(file: File, errored: Bool, samples: Int) {
+        self.file = file
+        self.errored = errored
+        self.samples = samples
+    }
+}
+
+/// Where the converted samples are written. `AVAudioFile` in the app; a
+/// parameter so a test can refuse a write in the middle, the way a full disk
+/// does, without filling one.
+public protocol AudioFileWriting: AnyObject {
+    func write(from buffer: AVAudioPCMBuffer) throws
+}
+
+extension AVAudioFile: AudioFileWriting {}
+
+/// The hardware-to-16 kHz conversion. `Resampler` in the app; a parameter so a
+/// conversion error, which loses that buffer for real, can be exercised.
+public protocol AudioConverting: AnyObject {
+    func convert(_ input: AVAudioPCMBuffer) throws -> [AVAudioPCMBuffer]
+    func drain() throws -> [AVAudioPCMBuffer]
+}
+
+extension Resampler: AudioConverting {}
+
 /// Writes the WAV: conversion, drain and discard.
 ///
 /// Separated from `AudioRecorder` on purpose. The part that decides whether the
@@ -177,39 +223,124 @@ extension AVAudioPCMBuffer {
 /// it does not need a microphone to be exercised. Before, it could only be
 /// tested by speaking.
 ///
+/// Memory comes before the disk (2026-12-21). The file is the dictation's
+/// backup copy, kept until the audio becomes text, and the lack of it never
+/// stops or shortens a dictation. Each sample goes into memory before the file
+/// is written; after the first error writing, the file is dropped for the rest
+/// of that dictation, one warning goes up, and the samples go on. A file or a
+/// folder that does not open at the start is the same. Before, a write error
+/// skipped the sample, and a file that did not open stopped the recording.
+///
 /// Not safe for concurrent use: the caller serializes access.
 public final class RecordingSink {
+    /// What `begin`, `append` and `finish` have to say. A warning reaches the
+    /// icon (`recorderFailed`, by the `falha-alta` pattern, since log alone
+    /// does not count); a log line only reaches the log.
+    public enum Notice: Equatable, Sendable {
+        case warning(String)
+        case log(String)
+    }
+
+    public typealias Open = (URL) throws -> AudioFileWriting
+    public typealias MakeConverter = (AVAudioFormat) throws -> AudioConverting
+
     public let destination: URL
-    private var file: AVAudioFile?
-    private var resampler: Resampler?
+    private let makeRoom: () -> (free: Bool, note: String?)
+    private let open: Open
+    private let makeConverter: MakeConverter
+    private var file: AudioFileWriting?
+    private var converter: AudioConverting?
     private var discarded = false
+    /// Whether this dictation opened `destination`, so a cancel deletes only
+    /// a file it wrote and never an older one left in the way.
+    private var opened = false
+    private var fileState = RecordingEnd.File.none
+    private var errored = false
 
     /// The already-converted samples, accumulated in memory.
     ///
-    /// Part 3 transcribes from here, not by re-reading the WAV: the file on disk
-    /// keeps existing as a debugging artifact, not as a channel between modules.
-    /// A 30 s dictation is ~1.9 MB.
+    /// The transcription reads from here, not by re-reading the WAV. A 30 s
+    /// dictation is ~1.9 MB.
     public private(set) var samples: [Float] = []
 
-    public init(destination: URL) { self.destination = destination }
-
-    public var isOpen: Bool { file != nil }
-
-    public func begin(inputFormat: AVAudioFormat) throws {
-        try FileManager.default.createDirectory(
-            at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-        resampler = try Resampler(inputFormat: inputFormat)
-        file = try AVAudioFile(forWriting: destination, settings: AudioSpec.fileSettings)
-        discarded = false
-        samples.removeAll(keepingCapacity: true)
+    /// `makeRoom` runs before the file opens, and says whether `destination`
+    /// is free: `KeptAudio.makeRoom` moves an older `recording.wav` out of the
+    /// way, and a file it could not move is never written over.
+    public init(destination: URL,
+                makeRoom: @escaping () -> (free: Bool, note: String?) = { (true, nil) },
+                open: @escaping Open = { try AVAudioFile(forWriting: $0, settings: AudioSpec.fileSettings) },
+                converter: @escaping MakeConverter = { try Resampler(inputFormat: $0) }) {
+        self.destination = destination
+        self.makeRoom = makeRoom
+        self.open = open
+        self.makeConverter = converter
     }
 
-    public func append(_ buffer: AVAudioPCMBuffer) throws {
-        guard let resampler, let file else { return }
-        for chunk in try resampler.convert(buffer) where chunk.frameLength > 0 {
-            try file.write(from: chunk)
-            collect(chunk)
+    /// A recording is in progress: from `begin` to `finish`.
+    public var isRecording: Bool { converter != nil }
+
+    /// Throws only when the converter does not open: without it there are no
+    /// samples, and nothing on disk has been touched yet.
+    public func begin(inputFormat: AVAudioFormat) throws -> [Notice] {
+        converter = try makeConverter(inputFormat)
+        file = nil
+        opened = false
+        fileState = .none
+        discarded = false
+        errored = false
+        samples.removeAll(keepingCapacity: true)
+
+        do {
+            try FileManager.default.createDirectory(
+                at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        } catch {
+            errored = true
+            return [.warning("the folder for the recording file could not be created (\(KeptAudio.code(error))): "
+                + "the recording goes on in memory")]
         }
+        var notices: [Notice] = []
+        let room = makeRoom()
+        if let note = room.note { notices.append(.log(note)) }
+        guard room.free else { return notices }
+        do {
+            file = try open(destination)
+            opened = true
+            fileState = .complete
+        } catch {
+            errored = true
+            notices.append(.warning("the recording file could not be opened (\(KeptAudio.code(error))): "
+                + "the recording goes on in memory"))
+        }
+        return notices
+    }
+
+    public func append(_ buffer: AVAudioPCMBuffer) -> [Notice] {
+        guard let converter else { return [] }
+        do {
+            return store(try converter.convert(buffer))
+        } catch {
+            errored = true
+            return [.warning("recording interrupted: \(error)")]
+        }
+    }
+
+    /// Memory first, then the file while it still takes writes.
+    private func store(_ chunks: [AVAudioPCMBuffer]) -> [Notice] {
+        var notices: [Notice] = []
+        for chunk in chunks where chunk.frameLength > 0 {
+            collect(chunk)
+            guard let file else { continue }
+            do {
+                try file.write(from: chunk)
+            } catch {
+                self.file = nil
+                fileState = .incomplete
+                errored = true
+                notices.append(.warning("the recording file could not be written (\(KeptAudio.code(error))): "
+                    + "the recording goes on in memory"))
+            }
+        }
+        return notices
     }
 
     private func collect(_ buffer: AVAudioPCMBuffer) {
@@ -219,40 +350,38 @@ public final class RecordingSink {
 
     public func discard() { discarded = true }
 
-    /// Deletes the last dictation's WAV, and its samples in memory.
-    ///
-    /// This is what "Clear History" calls. Until 2026-08-29 the menu deleted only
-    /// `historico.json` and left `last.wav` behind — the whole recording, not
-    /// the text. Refuses while a file is open: in hands-free mode the menu opens
-    /// with a recording in progress, and then the file is the dictation the user
-    /// is making; deleting it from under the `AVAudioFile` would lose that
-    /// dictation.
-    ///
-    /// Returns `true` when no file is left — deleted now or already absent.
+    /// Forgets the last dictation's samples. "Clear History" calls this; the
+    /// files are `KeptAudio`'s to delete. Refuses while recording: in
+    /// hands-free mode the menu opens with a recording in progress, and those
+    /// samples are the dictation the person is making.
     @discardableResult
-    public func removeDestination() -> Bool {
-        guard !isOpen else { return false }
+    public func forgetSamples() -> Bool {
+        guard !isRecording else { return false }
         samples.removeAll(keepingCapacity: false)
-        try? FileManager.default.removeItem(at: destination)
-        return !FileManager.default.fileExists(atPath: destination.path)
+        return true
     }
 
-    /// Closes and returns the file, or nil if it was discarded. Idempotent.
-    @discardableResult
-    public func finish() throws -> URL? {
-        guard let resampler, let file else { return nil }
-        defer { self.resampler = nil; self.file = nil }
-        if !discarded {
-            for chunk in try resampler.drain() where chunk.frameLength > 0 {
-                try file.write(from: chunk)
-                collect(chunk)
-            }
-            return destination
+    /// Closes the file and says how the recording ended, or nil when it was
+    /// discarded or never began. Idempotent.
+    public func finish() -> (end: RecordingEnd?, notices: [Notice]) {
+        guard let converter else { return (nil, []) }
+        defer { self.converter = nil; self.file = nil }
+        if discarded {
+            file = nil
+            samples.removeAll(keepingCapacity: false)
+            if opened { try? FileManager.default.removeItem(at: destination) }
+            return (nil, [])
         }
-        self.file = nil
-        samples.removeAll(keepingCapacity: false)
-        try? FileManager.default.removeItem(at: destination)
-        return nil
+        var notices: [Notice]
+        do {
+            notices = store(try converter.drain())
+        } catch {
+            errored = true
+            notices = [.warning("end of recording lost: \(error)")]
+        }
+        // Releasing the `AVAudioFile` is what writes the sizes into the header.
+        file = nil
+        return (RecordingEnd(file: fileState, errored: errored, samples: samples.count), notices)
     }
 }
 
@@ -307,7 +436,8 @@ public enum AudioLevel {
     }
 }
 
-/// Records from the microphone and writes a 16 kHz mono WAV.
+/// Records from the microphone into memory, and to a 16 kHz mono WAV as the
+/// backup copy.
 public final class AudioRecorder {
     public let destination: URL
 
@@ -318,7 +448,7 @@ public final class AudioRecorder {
     // that is unacceptable even if it is only an indicator.
     private var engine: AVAudioEngine?
 
-    /// Serial queue that owns `file`, `resampler` and `discarded`.
+    /// Serial queue that owns the sink: its file, its converter and its samples.
     ///
     /// The tap runs on the real-time audio thread and the shutdown runs on main.
     /// Before, both touched the same file and the same converter with no
@@ -327,7 +457,7 @@ public final class AudioRecorder {
     /// on this queue fixes the race without blocking the audio thread: the tap
     /// only copies and dispatches.
     private let io = DispatchQueue(label: "com.nevertype.audio-io")
-    private let sink: RecordingSink
+    let sink: RecordingSink
 
     public private(set) var isRecording = false
 
@@ -348,24 +478,24 @@ public final class AudioRecorder {
     /// Set once before the first recording. Receives the message without a log prefix.
     public var onDiagnostic: (@MainActor @Sendable (String) -> Void)?
 
-    public init(destination: URL) {
+    /// `makeRoom` is `KeptAudio.makeRoom` in the app: run on the I/O queue
+    /// before each dictation opens `destination`.
+    public init(destination: URL,
+                makeRoom: @escaping @Sendable () -> (free: Bool, note: String?) = { (true, nil) }) {
         self.destination = destination
-        self.sink = RecordingSink(destination: destination)
+        self.sink = RecordingSink(destination: destination, makeRoom: makeRoom)
     }
 
     public func start() throws {
         guard !isRecording else { return }
-
-        try FileManager.default.createDirectory(
-            at: destination.deletingLastPathComponent(),
-            withIntermediateDirectories: true)
 
         let engine = AVAudioEngine()
         self.engine = engine
         // If anything below throws, `isRecording` stays false and `stop()` exits
         // through the guard without releasing anything — the engine would stay
         // alive at rest, with the microphone indicator lit, which is exactly what
-        // per-dictation creation exists to avoid.
+        // per-dictation creation exists to avoid. The file goes with it, in
+        // `open(inputFormat:startMicrophone:)`.
         var started = false
         defer { if !started { self.engine?.reset(); self.engine = nil } }
 
@@ -390,48 +520,74 @@ public final class AudioRecorder {
         } log: { line in
             reportDiagnostic(line)
         }
-        try io.sync { try self.sink.begin(inputFormat: hardwareFormat) }
-
-        input.installTap(onBus: 0, bufferSize: 4096, format: hardwareFormat) { [weak self] buffer, _ in
-            // On the audio thread, only copy and leave. Converting and writing
-            // happen on the I/O queue.
-            guard let self else { return }
-            // The level comes from here, before the copy: it is 4096
-            // multiplications, and waiting for the I/O queue would lag the
-            // indicator behind the voice. `Task { @MainActor in }` and not
-            // `assumeIsolated` — the audio thread is definitely not main.
-            if let onLevel = self.onLevel, let channel = buffer.floatChannelData?[0] {
-                // Four readings per buffer, not one.
-                //
-                // The tap's buffer has 4096 frames — at ~48 kHz, 85 ms. One level
-                // per buffer gave 12 frames per second, and the meter looked
-                // frozen even during speech. Slicing here quadruples the rate
-                // without touching the buffer size, that is, without touching the
-                // path that records the audio.
-                let total = Int(buffer.frameLength)
-                let slices = 4
-                let size = total / slices
-                guard size > 0 else { return }
-                var levels: [Float] = []
-                for i in 0..<slices {
-                    levels.append(AudioLevel.normalized(
-                        rms: AudioLevel.rms(channel + i * size, count: size)))
+        try open(inputFormat: hardwareFormat) {
+            input.installTap(onBus: 0, bufferSize: 4096, format: hardwareFormat) { [weak self] buffer, _ in
+                // On the audio thread, only copy and leave. Converting and writing
+                // happen on the I/O queue.
+                guard let self else { return }
+                // The level comes from here, before the copy: it is 4096
+                // multiplications, and waiting for the I/O queue would lag the
+                // indicator behind the voice. `Task { @MainActor in }` and not
+                // `assumeIsolated` — the audio thread is definitely not main.
+                if let onLevel = self.onLevel, let channel = buffer.floatChannelData?[0] {
+                    // Four readings per buffer, not one.
+                    //
+                    // The tap's buffer has 4096 frames — at ~48 kHz, 85 ms. One level
+                    // per buffer gave 12 frames per second, and the meter looked
+                    // frozen even during speech. Slicing here quadruples the rate
+                    // without touching the buffer size, that is, without touching the
+                    // path that records the audio.
+                    let total = Int(buffer.frameLength)
+                    let slices = 4
+                    let size = total / slices
+                    guard size > 0 else { return }
+                    var levels: [Float] = []
+                    for i in 0..<slices {
+                        levels.append(AudioLevel.normalized(
+                            rms: AudioLevel.rms(channel + i * size, count: size)))
+                    }
+                    Task { @MainActor in for level in levels { onLevel(level) } }
                 }
-                Task { @MainActor in for level in levels { onLevel(level) } }
+                guard let copy = buffer.deepCopy() else { return }
+                self.io.async { self.append(copy) }
             }
-            guard let copy = buffer.deepCopy() else { return }
-            self.io.async { self.append(copy) }
-        }
 
-        engine.prepare()
-        try engine.start()
+            engine.prepare()
+            try engine.start()
+        }
         started = true
+    }
+
+    /// The file opens before the microphone, and a microphone that does not
+    /// start takes the file with it: it used to stay open after
+    /// `engine.start()` threw, and the next "Clear History" found a recording
+    /// in progress that was not. A file that does not open is a warning, not a
+    /// refusal: the dictation records to memory (`RecordingSink`). Separate
+    /// from `start()` so a test can hand in a microphone that refuses.
+    func open(inputFormat: AVAudioFormat, startMicrophone: () throws -> Void) throws {
+        let notices = try io.sync { try self.sink.begin(inputFormat: inputFormat) }
+        deliver(notices)
+        do {
+            try startMicrophone()
+        } catch {
+            io.sync { self.sink.discard(); _ = self.sink.finish() }
+            throw error
+        }
         isRecording = true
     }
 
     /// Converts and writes. Always on the I/O queue.
     private func append(_ buffer: AVAudioPCMBuffer) {
-        do { try sink.append(buffer) } catch { report("recording interrupted: \(error)") }
+        deliver(sink.append(buffer))
+    }
+
+    private func deliver(_ notices: [RecordingSink.Notice]) {
+        for notice in notices {
+            switch notice {
+            case .warning(let message): report(message)
+            case .log(let message): reportDiagnostic(message)
+            }
+        }
     }
 
     private func report(_ message: String) {
@@ -449,9 +605,9 @@ public final class AudioRecorder {
         }
     }
 
-    /// Stops and returns the file. Returns nil if the recording was cancelled.
+    /// Stops and says how the recording ended. Nil if it was cancelled.
     @discardableResult
-    public func stop() -> URL? {
+    public func stop() -> RecordingEnd? {
         guard isRecording else { return nil }
         if let engine {
             engine.inputNode.removeTap(onBus: 0)
@@ -465,13 +621,13 @@ public final class AudioRecorder {
         // `sync` works as a barrier: waits for any in-flight append to finish
         // before draining and closing. `removeTap` does not guarantee that no
         // callback is running.
-        var result: URL?
+        var result: (end: RecordingEnd?, notices: [RecordingSink.Notice]) = (nil, [])
         io.sync {
-            do { result = try self.sink.finish() }
-            catch { self.report("end of recording lost: \(error)") }
+            result = self.sink.finish()
             self.lastSamples = self.sink.samples
         }
-        return result
+        deliver(result.notices)
+        return result.end
     }
 
     /// Cancels: stops and deletes the file, leaving no trace.
@@ -481,20 +637,18 @@ public final class AudioRecorder {
         stop()
     }
 
-    /// Deletes the last dictation's WAV and forgets its samples.
-    ///
-    /// Called by "Clear History". Does nothing during a recording: the open file
-    /// is the dictation in progress. The guard that counts is the
-    /// `RecordingSink`'s (open file), exercised in tests; this one reads the same
-    /// fact from the recorder's side, so as not to even enter the I/O queue — and
-    /// it is the only part of this path the test cannot reach without a microphone.
-    /// Returns `true` when no file is left.
+    /// Forgets the last dictation's samples. Called by "Clear History"; the
+    /// files are `KeptAudio`'s. Does nothing during a recording: those samples
+    /// are the dictation in progress. The guard that counts is the
+    /// `RecordingSink`'s, exercised in tests; this one reads the same fact from
+    /// the recorder's side, so as not to even enter the I/O queue, and it is the
+    /// only part of this path the test cannot reach without a microphone.
     @discardableResult
-    public func discardLastRecording() -> Bool {
+    public func forgetLastSamples() -> Bool {
         guard !isRecording else { return false }
-        var removed = false
-        io.sync { removed = self.sink.removeDestination() }
+        var forgot = false
+        io.sync { forgot = self.sink.forgetSamples() }
         lastSamples = []
-        return removed
+        return forgot
     }
 }

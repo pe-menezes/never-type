@@ -248,7 +248,9 @@ struct TranscriptHistoryTests {
 
         let h = TranscriptHistory(url: url, unreadable: Self.guarded)
         h.add("said")
-        h.clear()
+        #expect(h.setAsideCopies.count == 3, "the two old ones and the one set aside at this launch")
+        #expect(h.clear().isEmpty, "nothing of the history is left to name")
+        #expect(h.setAsideCopies.isEmpty)
 
         let left = try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
         #expect(left == ["historico.unreadable-notes.txt", "vocabulario.unreadable-20261221-211305.json"])
@@ -268,5 +270,25 @@ struct TranscriptHistoryTests {
         h.clear()
         h.add("after clearing")
         #expect(TranscriptHistory(url: url).last?.text == "after clearing")
+    }
+
+    /// A removal that fails used to stay in silence, and the menu said the
+    /// history was cleared. Now the files left are handed back, read again.
+    @Test("clearing hands back what it could not delete")
+    func clearHandsBackWhatIsLeft() throws {
+        let url = tempURL()
+        let folder = url.deletingLastPathComponent()
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let h = TranscriptHistory(url: url)
+        h.add("said")
+        _ = try writeGarbage("old", at: folder.appendingPathComponent(Self.setAsideName))
+        // A folder that takes no change: nothing in it can be deleted.
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+
+        #expect(h.clear().map(\.lastPathComponent) == ["historico.json", Self.setAsideName])
+        #expect(h.entries.isEmpty)
     }
 }

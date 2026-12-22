@@ -56,8 +56,12 @@ public protocol DictationSurroundings: AnyObject {
 
     // The recorder and the media.
     func startRecording() throws
-    func stopRecording() -> URL?
+    /// How the recording ended, nil when nothing was recording.
+    func stopRecording() -> RecordingEnd?
     func cancelRecording()
+    /// Takes this dictation's `recording.wav` to `last.wav` or `pending/`
+    /// (`KeptAudio.keep`), and answers the line for the log.
+    func keepRecording(_ file: RecordingEnd.File, as place: KeptAudio.Place) -> String?
     func pauseMedia() -> MediaPause.Start
     func resumeMedia() async -> MediaPause.End
 
@@ -115,7 +119,8 @@ public final class DictationCycle {
     /// key pressed during the hold".
     private var latched = false
 
-    /// Set by `recorderFailed` and read when the text comes back empty, at the
+    /// Set by `recorderFailed`, and by the release when the recorder says
+    /// something went wrong, and read when the text comes back empty, at the
     /// delivery: an empty text after a recorder error is a failure, however
     /// short, and the error may arrive after the release.
     private var recorderErrored = false
@@ -305,19 +310,27 @@ public final class DictationCycle {
     @discardableResult
     private func finishRecording(to destination: Destination) -> Bool {
         surroundings.playStopTone()
-        let url = surroundings.stopRecording()
+        let stopped = surroundings.stopRecording()
         latched = false
         resumeMedia()
         surroundings.settleIconAtRest()
-        guard url != nil else {
-            // The recorder only gives nothing back when closing the file
-            // failed, and says why afterwards, through `recorderFailed`.
-            // Before, the pill went back to rest here and the dictation
-            // vanished with no sign of it.
+        // Memory comes before the disk (2026-12-21): with samples, a dictation
+        // is transcribed whatever happened to its file. `stop()` used to give
+        // nothing back when the file failed, and the dictation was dropped
+        // with every sample in memory. What is left for this line is an error
+        // with no sample at all, and its error follows through
+        // `recorderFailed`. Before part 2, the pill went back to rest here and
+        // the dictation vanished with no sign of it.
+        guard let end = stopped, !(end.errored && end.samples == 0) else {
             failUntilTheNextRecording()
-            surroundings.writeLog("the recorder gave no recording back: nothing to transcribe, and its error follows")
+            var line = "the recorder gave no recording back: nothing to transcribe, and its error follows"
+            if let file = stopped?.file, let kept = surroundings.keepRecording(file, as: .pending) {
+                line += "; " + kept
+            }
+            surroundings.writeLog(line)
             return false
         }
+        if end.errored { recorderErrored = true }
         // The pill stays on screen saying "working" until the text comes
         // out. Before, it went back to idle here, and the app spent the
         // whole transcription with no sign of what was happening.
@@ -359,14 +372,17 @@ public final class DictationCycle {
                 // two-second slash. Without it, a slash that arrived during
                 // the transcription was lost (audit B7 of part 1b).
                 self.surroundings.settleIconAtRest()
-                self.deliver(corrected, to: destination, samples: samples.count)
+                self.deliver(corrected, to: destination, samples: samples.count, file: end.file)
             case .failure(let failure):
                 // Visible signal: without this the dictation vanished in
                 // silence: the icon is already back at rest, the app has
                 // no window, and stderr goes nowhere when opened from Finder.
                 // It stays until the next recording, through any redraw at
                 // rest, because `showsFailure` keeps the rule's slash.
-                self.surroundings.writeLog("TRANSCRIPTION FAILED: \(failure.reason)")
+                // The audio goes to `pending/` first, so the line can say
+                // under which name it waits to become text.
+                let kept = self.surroundings.keepRecording(end.file, as: .pending)
+                self.surroundings.writeLog("TRANSCRIPTION FAILED: \(failure.reason)" + (kept.map { "; " + $0 } ?? ""))
                 self.failUntilTheNextRecording()
             }
         }
@@ -451,10 +467,19 @@ public final class DictationCycle {
         }
     }
 
-    /// Puts the text where it goes: the cursor, or only the history.
-    private func deliver(_ text: String, to destination: Destination, samples: Int) {
+    /// Takes the audio where it goes, and writes the line it answers.
+    private func keepAudio(_ file: RecordingEnd.File, as place: KeptAudio.Place) {
+        if let line = surroundings.keepRecording(file, as: place) { surroundings.writeLog(line) }
+    }
+
+    /// Puts the text where it goes: the cursor, or only the history. The audio
+    /// becomes `last.wav` only once the text is in the history and delivered:
+    /// if the app dies before that, it is still `recording.wav`, and the next
+    /// launch keeps it in `pending/`.
+    private func deliver(_ text: String, to destination: Destination, samples: Int, file: RecordingEnd.File) {
         guard !text.isEmpty else {
             surroundings.writeLog("empty transcription — nothing to insert")
+            keepAudio(file, as: .last)
             // From a second of audio on, an empty text is a failure: the app
             // cannot tell speech that was lost from silence, and whoever spoke
             // needs to know nothing came out. Under a second is a tap or a key
@@ -475,11 +500,14 @@ public final class DictationCycle {
         surroundings.addToHistory(text)
 
         guard destination == .cursor else {
+            keepAudio(file, as: .last)
             surroundings.writeLog("the text went to the history without pasting, because the menu ended the recording. Copy it from the menu, under \"Copy Last Transcription\".")
             return
         }
 
-        switch surroundings.insert(text) {
+        let outcome = surroundings.insert(text)
+        keepAudio(file, as: .last)
+        switch outcome {
         case .inserted:
             break
         case .blockedBySecureInput:

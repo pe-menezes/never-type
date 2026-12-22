@@ -52,6 +52,7 @@ struct DictationCycleTests {
         case startRecording
         case stopRecording
         case cancelRecording
+        case keep(RecordingEnd.File, KeptAudio.Place)
         case pauseMedia
         case resumeMedia
         case tone(Tone)
@@ -88,7 +89,10 @@ struct DictationCycleTests {
         var prompt: String? = "NeverType, whisper"
         var label = "Right ⌘"
         var startError: Error?
-        var stopURL: URL? = URL(fileURLWithPath: "last.wav")
+        var stopEnd: RecordingEnd? = RecordingEnd(file: .complete, errored: false, samples: 24_000)
+        /// What `keepRecording` answers, by place: nothing to say for
+        /// `last.wav` when it goes well, the name for `pending/`.
+        var keptLines: [KeptAudio.Place: String] = [.pending: "audio kept as pending/20261221-211305.wav"]
         var pauseAnswer: MediaPause.Start = .nothingPlaying
         var resumeAnswer: MediaPause.End = .nothingToResume
         var answer: Result<(text: String, ms: Int), TranscriptionFailure> = .success(("sample text", 120))
@@ -140,10 +144,14 @@ struct DictationCycleTests {
             if let startError { throw startError }
             recording = true
         }
-        func stopRecording() -> URL? {
+        func stopRecording() -> RecordingEnd? {
             calls.append(.stopRecording)
             recording = false
-            return stopURL
+            return stopEnd
+        }
+        func keepRecording(_ file: RecordingEnd.File, as place: KeptAudio.Place) -> String? {
+            calls.append(.keep(file, place))
+            return keptLines[place]
         }
         func cancelRecording() {
             calls.append(.cancelRecording)
@@ -589,7 +597,7 @@ struct DictationCycleTests {
             .applyReplacements("sample text"),
             .log("transcribed in 120 ms: 11 chars"),
             .hidePill, .settleIcon(transcribing: false),
-            .addToHistory("sample text"), .insert("sample text"),
+            .addToHistory("sample text"), .insert("sample text"), .keep(.complete, .last),
         ]), "\(app.calls)")
     }
 
@@ -598,7 +606,71 @@ struct DictationCycleTests {
     func releaseWithoutAudio() async {
         let (cycle, app) = make()
         app.recording = true
-        app.stopURL = nil
+        app.stopEnd = RecordingEnd(file: .none, errored: true, samples: 0)
+        app.keptLines[.pending] = "the audio could not be kept: this dictation had no recording file"
+        #expect(!send(.released, to: cycle, app))
+        await drain()
+        #expect(app.calls == [
+            .readRecording, .tone(.stopped), .stopRecording, .settleIcon(transcribing: false),
+            .draw(.blocked), .pillFailed, .keep(.none, .pending),
+            .log("the recorder gave no recording back: nothing to transcribe, and its error follows; "
+                 + "the audio could not be kept: this dictation had no recording file"),
+            .returned(false), .resumeMedia,
+        ], "\(app.calls)")
+        #expect(!cycle.isTranscribing)
+        #expect(cycle.showsFailure, "the failure stays until a dictation records")
+    }
+
+    // MARK: - d2. Memory before the disk (never-type-nucleo part 3)
+
+    /// `stop()` used to give nothing back when the file failed, and the
+    /// dictation was dropped with every sample in memory.
+    @Test("a file that failed with samples in memory is transcribed and delivered, and its audio kept as last.wav")
+    @MainActor
+    func fileFailedButSamplesKept() async {
+        let (cycle, app) = make()
+        app.recording = true
+        app.stopEnd = RecordingEnd(file: .incomplete, errored: true, samples: 24_000)
+        #expect(send(.released, to: cycle, app))
+        await turns { app.calls.contains(.keep(.incomplete, .last)) }
+        await drain()
+        #expect(app.calls == release(samples: app.samples, prompt: "NeverType, whisper", then: [
+            .applyReplacements("sample text"),
+            .log("transcribed in 120 ms: 11 chars"),
+            .hidePill, .settleIcon(transcribing: false),
+            .addToHistory("sample text"), .insert("sample text"), .keep(.incomplete, .last),
+        ]), "\(app.calls)")
+        #expect(!cycle.showsFailure, "the text came out: what the file did is in the log")
+    }
+
+    /// The recorder's own word that something went wrong counts at the
+    /// release, before any `recorderFailed` arrives.
+    @Test("an error the recorder reports at the release makes a short empty text a failure")
+    @MainActor
+    func erroredEndMakesShortEmptyAFailure() async {
+        let (cycle, app) = make()
+        app.recording = true
+        app.samples = [Float](repeating: 0, count: 8_000)
+        app.stopEnd = RecordingEnd(file: .none, errored: true, samples: 8_000)
+        app.answer = .success(("", 95))
+        send(.released, to: cycle, app)
+        await turns { app.calls.last == .hidePill && app.calls.contains(.pillFailed) }
+        await drain()
+        #expect(app.calls == release(samples: app.samples, prompt: "NeverType, whisper", then: [
+            .applyReplacements(""),
+            .log("transcribed in 95 ms: 0 chars"),
+            .hidePill, .settleIcon(transcribing: false),
+            .log("empty transcription — nothing to insert"),
+            .keep(.none, .last),
+        ] + Self.briefFailure), "\(app.calls)")
+    }
+
+    @Test("a recorder that answers nothing at all fails like one with no sample, and keeps nothing")
+    @MainActor
+    func stopAnswersNothing() async {
+        let (cycle, app) = make()
+        app.recording = true
+        app.stopEnd = nil
         #expect(!send(.released, to: cycle, app))
         await drain()
         #expect(app.calls == [
@@ -607,8 +679,86 @@ struct DictationCycleTests {
             .log("the recorder gave no recording back: nothing to transcribe, and its error follows"),
             .returned(false), .resumeMedia,
         ], "\(app.calls)")
-        #expect(!cycle.isTranscribing)
-        #expect(cycle.showsFailure, "the failure stays until a dictation records")
+        #expect(cycle.showsFailure)
+    }
+
+    /// With samples and no error, an empty end is a tap: it is transcribed as before.
+    @Test("no sample and no error is transcribed as before, not a recorder failure")
+    @MainActor
+    func noSampleNoError() async {
+        let (cycle, app) = make()
+        app.recording = true
+        app.samples = []
+        app.stopEnd = RecordingEnd(file: .complete, errored: false, samples: 0)
+        app.answer = .success(("", 3))
+        #expect(send(.released, to: cycle, app))
+        await turns { app.calls.contains(.keep(.complete, .last)) }
+        await drain()
+        #expect(app.calls == release(samples: [], prompt: "NeverType, whisper", then: [
+            .applyReplacements(""),
+            .log("transcribed in 3 ms: 0 chars"),
+            .hidePill, .settleIcon(transcribing: false),
+            .log("empty transcription — nothing to insert"),
+            .keep(.complete, .last),
+        ]), "\(app.calls)")
+        #expect(!cycle.showsFailure)
+    }
+
+    @Test("a failed transcription with no file says the audio could not be kept, in the failure's line")
+    @MainActor
+    func failureWithoutFile() async {
+        let (cycle, app) = make()
+        app.recording = true
+        app.stopEnd = RecordingEnd(file: .none, errored: true, samples: 24_000)
+        app.keptLines[.pending] = "the audio could not be kept: this dictation had no recording file"
+        app.answer = .failure(TranscriptionFailure(reason: "whisper returned -3"))
+        send(.released, to: cycle, app)
+        await turns { app.calls.contains(.pillFailed) }
+        await drain()
+        #expect(app.calls == release(samples: app.samples, prompt: "NeverType, whisper", then: [
+            .keep(.none, .pending),
+            .log("TRANSCRIPTION FAILED: whisper returned -3; the audio could not be kept: this dictation had no recording file"),
+            .draw(.blocked), .pillFailed,
+        ]), "\(app.calls)")
+    }
+
+    @Test("an incomplete file that fails to transcribe goes to pending/, and the line says incomplete")
+    @MainActor
+    func failureWithIncompleteFile() async {
+        let (cycle, app) = make()
+        app.recording = true
+        app.stopEnd = RecordingEnd(file: .incomplete, errored: true, samples: 24_000)
+        app.keptLines[.pending] = "audio kept as pending/20261221-211305.wav, incomplete: the file failed during the recording"
+        app.answer = .failure(TranscriptionFailure(reason: "whisper returned -3"))
+        send(.released, to: cycle, app)
+        await turns { app.calls.contains(.pillFailed) }
+        await drain()
+        #expect(app.calls == release(samples: app.samples, prompt: "NeverType, whisper", then: [
+            .keep(.incomplete, .pending),
+            .log("TRANSCRIPTION FAILED: whisper returned -3; audio kept as pending/20261221-211305.wav, incomplete: the file failed during the recording"),
+            .draw(.blocked), .pillFailed,
+        ]), "\(app.calls)")
+    }
+
+    /// A rename that fails is a line in the log, and nothing the person sees
+    /// changes: the text came out.
+    @Test("a rename to last.wav that fails is only a line, after the delivery")
+    @MainActor
+    func lastRenameFailsQuietly() async {
+        let (cycle, app) = make()
+        app.recording = true
+        app.keptLines[.last] = "could not rename recording.wav to last.wav (NSPOSIXErrorDomain 13): it stays as recording.wav, and the next dictation moves it to pending/"
+        send(.released, to: cycle, app)
+        await turns { app.calls.contains(.keep(.complete, .last)) }
+        await drain()
+        #expect(app.calls == release(samples: app.samples, prompt: "NeverType, whisper", then: [
+            .applyReplacements("sample text"),
+            .log("transcribed in 120 ms: 11 chars"),
+            .hidePill, .settleIcon(transcribing: false),
+            .addToHistory("sample text"), .insert("sample text"), .keep(.complete, .last),
+            .log("could not rename recording.wav to last.wav (NSPOSIXErrorDomain 13): it stays as recording.wav, and the next dictation moves it to pending/"),
+        ]), "\(app.calls)")
+        #expect(!cycle.showsFailure)
     }
 
     // MARK: - e. Success
@@ -627,7 +777,7 @@ struct DictationCycleTests {
             .applyReplacements("sample text"),
             .log("transcribed in 120 ms: 11 chars, 18 after replacements"),
             .hidePill, .settleIcon(transcribing: false),
-            .addToHistory("Sample text, fixed"), .insert("Sample text, fixed"),
+            .addToHistory("Sample text, fixed"), .insert("Sample text, fixed"), .keep(.complete, .last),
         ]), "\(app.calls)")
         let lines = app.calls.compactMap { call -> String? in
             if case .log(let line) = call { return line } else { return nil }
@@ -655,6 +805,7 @@ struct DictationCycleTests {
             .log("transcribed in 95 ms: 0 chars"),
             .hidePill, .settleIcon(transcribing: false),
             .log("empty transcription — nothing to insert"),
+            .keep(.complete, .last),
         ]), "\(app.calls)")
         #expect(!cycle.showsFailure)
     }
@@ -676,6 +827,7 @@ struct DictationCycleTests {
             .log("transcribed in 95 ms: 0 chars"),
             .hidePill, .settleIcon(transcribing: false),
             .log("empty transcription — nothing to insert"),
+            .keep(.complete, .last),
         ] + Self.briefFailure), "\(app.calls)")
         #expect(!cycle.showsFailure, "two seconds and the failure is over")
     }
@@ -697,6 +849,7 @@ struct DictationCycleTests {
             .log("transcribed in 95 ms: 0 chars"),
             .hidePill, .settleIcon(transcribing: false),
             .log("empty transcription — nothing to insert"),
+            .keep(.complete, .last),
         ] + Self.briefFailure), "\(app.calls)")
 
         // The error belongs to that dictation: the next short one is at rest.
@@ -732,6 +885,7 @@ struct DictationCycleTests {
             .log("transcribed in 95 ms: 0 chars"),
             .hidePill, .settleIcon(transcribing: false),
             .log("empty transcription — nothing to insert"),
+            .keep(.complete, .last),
         ] + Self.briefFailure, "\(app.calls)")
     }
 
@@ -777,7 +931,7 @@ struct DictationCycleTests {
             .applyReplacements("sample text"),
             .log("transcribed in 120 ms: 11 chars"),
             .hidePill, .settleIcon(transcribing: false),
-            .addToHistory("sample text"), .insert("sample text"),
+            .addToHistory("sample text"), .insert("sample text"), .keep(.complete, .last),
         ] + failure), "\(app.calls)")
     }
 
@@ -933,7 +1087,8 @@ struct DictationCycleTests {
         await turns { app.calls.contains(.pillFailed) }
         await drain()
         #expect(app.calls == release(samples: app.samples, prompt: "NeverType, whisper", then: [
-            .log("TRANSCRIPTION FAILED: whisper returned -3"),
+            .keep(.complete, .pending),
+            .log("TRANSCRIPTION FAILED: whisper returned -3; audio kept as pending/20261221-211305.wav"),
             .draw(.blocked), .pillFailed,
         ]), "\(app.calls)")
         #expect(!cycle.isTranscribing, "a failure has to end the session")
@@ -1051,6 +1206,7 @@ struct DictationCycleTests {
             .log("transcribed in 120 ms: 11 chars, 18 after replacements"),
             .hidePill, .settleIcon(transcribing: false),
             .addToHistory("Sample text, fixed"),
+            .keep(.complete, .last),
             .log(Self.keptLine),
         ]), "\(app.calls)")
         #expect(!cycle.isTranscribing)
@@ -1091,6 +1247,7 @@ struct DictationCycleTests {
             .log("transcribed in 95 ms: 0 chars"),
             .hidePill, .settleIcon(transcribing: false),
             .log("empty transcription — nothing to insert"),
+            .keep(.complete, .last),
         ]), "\(shortApp.calls)")
 
         let (long, longApp) = make()
@@ -1106,6 +1263,7 @@ struct DictationCycleTests {
             .log("transcribed in 95 ms: 0 chars"),
             .hidePill, .settleIcon(transcribing: false),
             .log("empty transcription — nothing to insert"),
+            .keep(.complete, .last),
         ] + Self.briefFailure), "\(longApp.calls)")
     }
 
@@ -1120,7 +1278,8 @@ struct DictationCycleTests {
         await drain()
         #expect(app.calls == endedByTheMenu("hands-free switched with a recording running",
                                             samples: app.samples, prompt: "NeverType, whisper", then: [
-            .log("TRANSCRIPTION FAILED: whisper returned -3"),
+            .keep(.complete, .pending),
+            .log("TRANSCRIPTION FAILED: whisper returned -3; audio kept as pending/20261221-211305.wav"),
             .draw(.blocked), .pillFailed,
         ]), "\(app.calls)")
         #expect(cycle.showsFailure)
@@ -1131,15 +1290,17 @@ struct DictationCycleTests {
     func menuWithoutAudio() async {
         let (cycle, app) = make()
         app.recording = true
-        app.stopURL = nil
+        app.stopEnd = RecordingEnd(file: .none, errored: true, samples: 0)
+        app.keptLines[.pending] = "the audio could not be kept: this dictation had no recording file"
         cycle.keepOrphanRecording("the trigger key changed while recording")
         await drain()
         #expect(app.calls == [
             .readRecording,
             .log("recording ended from the menu (the trigger key changed while recording): transcribing it into the history, without pasting"),
             .tone(.stopped), .stopRecording, .settleIcon(transcribing: false),
-            .draw(.blocked), .pillFailed,
-            .log("the recorder gave no recording back: nothing to transcribe, and its error follows"),
+            .draw(.blocked), .pillFailed, .keep(.none, .pending),
+            .log("the recorder gave no recording back: nothing to transcribe, and its error follows; "
+                 + "the audio could not be kept: this dictation had no recording file"),
             .resumeMedia,
         ], "\(app.calls)")
         #expect(cycle.showsFailure)
@@ -1209,7 +1370,7 @@ struct DictationCycleTests {
             .applyReplacements("sample text"),
             .log("transcribed in 120 ms: 11 chars"),
             .hidePill, .settleIcon(transcribing: false),
-            .addToHistory("sample text"), .insert("sample text"),
+            .addToHistory("sample text"), .insert("sample text"), .keep(.complete, .last),
         ], "the first result is delivered once: \(app.calls)")
     }
 
@@ -1237,7 +1398,7 @@ struct DictationCycleTests {
             .applyReplacements("sample text"),
             .log("transcribed in 120 ms: 11 chars"),
             .hidePill, .settleIcon(transcribing: false),
-            .addToHistory("sample text"), .insert("sample text"),
+            .addToHistory("sample text"), .insert("sample text"), .keep(.complete, .last),
         ]), "\(app.calls)")
     }
 }

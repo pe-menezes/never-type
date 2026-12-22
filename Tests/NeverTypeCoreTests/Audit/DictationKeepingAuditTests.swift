@@ -74,11 +74,15 @@ struct DictationKeepingAuditTests {
             if let startError { throw startError }
             recording = true
         }
-        func stopRecording() -> URL? {
+        func stopRecording() -> RecordingEnd? {
             activity += 1
             recording = false
-            return stopGivesNothing ? nil : URL(fileURLWithPath: "last.wav")
+            // Giving nothing back is, since part 3, an error with no sample at all.
+            return stopGivesNothing
+                ? RecordingEnd(file: .none, errored: true, samples: 0)
+                : RecordingEnd(file: .complete, errored: false, samples: samples.count)
         }
+        func keepRecording(_ file: RecordingEnd.File, as place: KeptAudio.Place) -> String? { nil }
         func cancelRecording() { activity += 1; cancels += 1; recording = false }
         func pauseMedia() -> MediaPause.Start { .nothingPlaying }
         func resumeMedia() async -> MediaPause.End { .nothingToResume }

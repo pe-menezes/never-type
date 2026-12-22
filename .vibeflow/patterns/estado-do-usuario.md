@@ -86,23 +86,25 @@ public struct UnreadableFile: Sendable {
 File: `Sources/NeverTypeCore/TranscriptHistory.swift`: apagar o histórico apaga
 todas as cópias do que a pessoa disse, inclusive as postas de lado:
 ```swift
-public func clear() {
+public func clear() -> [URL] {
     entries.removeAll()
     // Removes the file, not just the contents: an empty file named like a
     // history still says a history existed.
     try? FileManager.default.removeItem(at: url)
     // A set-aside unreadable history is one more copy of what the person
     // said, and "Clear History" promises none is left.
-    for copy in UnreadableFile.setAsideCopies(of: url) {
+    for copy in setAsideCopies {
         try? FileManager.default.removeItem(at: copy)
     }
 ```
 
 O que fica em disco está listado em `docs/reference.md`, "What stays on disk":
-`historico.json`, `last.wav`, `nevertype.log` (sem texto desde 29/08/2026),
-`vocabulario.json`, `.instance.lock` e os `*.unreadable-*.json`. "Clear
-History" apaga o JSON, os `historico.unreadable-*.json` **e** o WAV; o
-vocabulário posto de lado fica.
+`historico.json`, `recording.wav`, `last.wav`, `pending/<data>.wav` (o áudio que
+não virou texto, desde 21/12/2026, `KeptAudio`), `nevertype.log` (sem texto desde
+29/08/2026), `vocabulario.json`, `.instance.lock` e os `*.unreadable-*.json`.
+"Clear History…" pergunta antes e apaga o JSON, os `historico.unreadable-*.json`,
+o `last.wav`, o áudio em `pending/` e um `recording.wav` sem ditado em curso,
+e avisa o que não conseguiu apagar; o vocabulário posto de lado fica.
 
 File: `Sources/NeverTypeCore/TextInjector.swift` — sem colar não há o que
 restaurar, então o texto fica, oculto para os gestores de clipboard:

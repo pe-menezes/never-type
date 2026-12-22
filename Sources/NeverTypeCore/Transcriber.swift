@@ -115,7 +115,7 @@ public enum TranscriberError: Error, CustomStringConvertible {
         case .voiceActivityModelInvalid(let u):
             return "the voice activity model at \(u.path) is truncated or corrupt. Rebuild and reinstall NeverType"
         case .contextFailed:
-            return "could not load the model into memory"
+            return "could not load the model into memory. Close other apps to free memory or, if that does not help, run scripts/fetch-model.sh"
         case .inferenceFailed(let code):
             return "transcription failed (code \(code))"
         }

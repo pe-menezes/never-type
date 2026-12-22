@@ -85,7 +85,8 @@ patterns:
 | `Package.swift` | Divisão em 4 alvos e as flags de link estático do whisper |
 | `Sources/NeverType/main.swift` | Delegate, ator do modelo, trava de instância; responde ao ciclo do ditado pela extensão `DictationSurroundings`, que só repassa |
 | `Sources/NeverTypeCore/DictationCycle.swift` | O ciclo do ditado: gravar, transcrever, entregar e cada falha, sob teste de comportamento com um app falso |
-| `Sources/NeverTypeCore/AudioRecorder.swift` | `Resampler`, `RecordingSink` e o gravador; fila serial dona do estado |
+| `Sources/NeverTypeCore/AudioRecorder.swift` | `Resampler`, `RecordingSink` (memória antes do disco, `RecordingEnd`) e o gravador; fila serial dona do estado |
+| `Sources/NeverTypeCore/KeptAudio.swift` | Onde fica o áudio pelo que aconteceu com ele (`recording.wav`, `last.wav`, `pending/`), a recuperação na abertura e o conserto do cabeçalho WAV (`WAVHeader.repair`) |
 | `Sources/NeverTypeCore/Transcriber.swift` | `ModelStore` e a ponte com o whisper.cpp; enumeração de backends |
 | `Sources/NeverTypeCore/TextInjector.swift` | Inserção via área de transferência, com retrato e devolução |
 | `Sources/NeverTypeCore/HotkeyMonitor.swift` | O gatilho: push-to-talk com qualquer modificador, Fn ou botão extra do mouse; trava por duplo toque ou pela segunda tecla, desligável no menu; `Trigger` com a tabela das nove teclas e o identificador em disco |

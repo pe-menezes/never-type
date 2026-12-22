@@ -1,3 +1,5 @@
+import Foundation
+
 /// Which lines the menu bar menu is made of, apart from the AppKit that draws
 /// them.
 ///
@@ -29,6 +31,44 @@ public enum MenuLayout {
         return "Vocabulary (\(count(terms, "term")), \(count(replacements, "replacement")))…"
     }
 
+    /// The question "Clear History…" asks before deleting, with how many
+    /// transcriptions and how many audio files that never became text go.
+    /// Written here so the singular, the plural and the two cases with no
+    /// count are under test.
+    public static func clearQuestion(transcriptions: Int, pendingAudio: Int) -> String {
+        func count(_ n: Int, _ one: String, _ many: String) -> String { "\(n) \(n == 1 ? one : many)" }
+        var parts: [String] = []
+        if transcriptions > 0 { parts.append(count(transcriptions, "transcription", "transcriptions")) }
+        if pendingAudio > 0 {
+            parts.append(count(pendingAudio, "recording that was never transcribed",
+                               "recordings that were never transcribed"))
+        }
+        guard !parts.isEmpty else {
+            return "This deletes the copy of what you said that is still on disk: the audio of the last "
+                + "dictation, or a history that could not be read. It cannot be undone."
+        }
+        let audio = pendingAudio > 0 ? "any other audio" : "any audio"
+        return "This deletes \(parts.joined(separator: " and ")), along with \(audio) NeverType kept. "
+            + "It cannot be undone."
+    }
+
+    /// The names of what "Clear History" could not delete, as the person
+    /// finds them in the app's folder: `last.wav`, `pending/<name>.wav`.
+    public static func leftoverNames(_ files: [URL], in folder: URL) -> [String] {
+        let base = folder.standardizedFileURL.path + "/"
+        return files.map { url in
+            let path = url.standardizedFileURL.path
+            return path.hasPrefix(base) ? String(path.dropFirst(base.count)) : url.lastPathComponent
+        }
+    }
+
+    /// The alert after a "Clear History" that left files behind, with the
+    /// names and where to find them.
+    public static func leftoverText(_ names: [String]) -> String {
+        "These files are still on disk: \(names.joined(separator: ", ")). "
+            + "They are in ~/Library/Application Support/NeverType/, and can be deleted by hand."
+    }
+
     /// Everything the menu asks about, as read at the moment it opens.
     ///
     /// Values, not the sources of them. Both permissions and the login item are
@@ -44,6 +84,11 @@ public enum MenuLayout {
         /// Transcriptions kept, at most 30. Zero means nothing has been
         /// dictated yet in any session that kept history.
         public let historyCount: Int
+        /// Whether a copy of what the person said is on disk apart from the
+        /// transcriptions: `last.wav`, audio in `pending/`, a set-aside
+        /// `historico.unreadable-*.json`, or a `recording.wav` left with no
+        /// dictation using it. Read from disk at every rebuild.
+        public let keptFiles: Bool
         /// The chosen key's name, `Trigger.label`.
         ///
         /// A value read from the state, the same as `historyCount`. The sentence
@@ -84,6 +129,7 @@ public enum MenuLayout {
                     accessibilityAuthorized: Bool,
                     showsDiagnostics: Bool,
                     historyCount: Int,
+                    keptFiles: Bool = false,
                     triggerLabel: String,
                     handsFreeEnabled: Bool,
                     handsFreeKeyLabel: String? = nil,
@@ -96,6 +142,7 @@ public enum MenuLayout {
             self.accessibilityAuthorized = accessibilityAuthorized
             self.showsDiagnostics = showsDiagnostics
             self.historyCount = historyCount
+            self.keptFiles = keptFiles
             self.triggerLabel = triggerLabel
             self.handsFreeEnabled = handsFreeEnabled
             self.handsFreeKeyLabel = handsFreeKeyLabel
@@ -141,6 +188,12 @@ public enum MenuLayout {
         case pauseMedia(enabled: Bool)
         case copyLastTranscription
         case history(count: Int)
+        /// At the root, under the history block, whenever anything is kept.
+        /// It lived in the History submenu, which only appears from the second
+        /// transcription on, so an audio in `pending/` or a lone `last.wav`
+        /// had no way to be deleted (decided 2026-08-29 that the person can
+        /// delete what they said, and 2026-12-21 that a failed audio is kept).
+        case clearHistory
         case model
         case version
         case startAtLogin(enabled: Bool)
@@ -206,12 +259,15 @@ public enum MenuLayout {
         // The block appears with the first transcription and the submenu with
         // the second: a "History (1)" holding the same text as the line above it
         // is a second copy of one item, not a history.
-        if conditions.historyCount > 0 {
+        if conditions.historyCount > 0 || conditions.keptFiles {
             rows.append(.separator)
-            rows.append(.copyLastTranscription)
+            if conditions.historyCount > 0 {
+                rows.append(.copyLastTranscription)
+            }
             if conditions.historyCount > 1 {
                 rows.append(.history(count: conditions.historyCount))
             }
+            rows.append(.clearHistory)
         }
 
         if conditions.showsDiagnostics {
