@@ -288,6 +288,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let ranBefore = startLog()
+        // The audio component list, asked for here so the first dictation
+        // does not wait for it on the main thread: on 2026-12-22 that wait
+        // was 1,527 ms from the key to the microphone, and the start of the
+        // speech was lost (`AudioComponents`). After the log, so the line is
+        // in this session's; the launch does not wait for it.
+        Task {
+            let line = await AudioComponents.warmUp()
+            self.log(line)
+        }
         // After the lock, so only the copy that runs reads them and sets a
         // file aside, and after the log, so a file set aside or left untouched
         // says so in this session's log. The line carries file names and the

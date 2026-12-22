@@ -481,6 +481,25 @@ The engine is created and released for each dictation to free the microphone
 between uses. Keeping the headset mic open would keep the system microphone
 indicator lit and hold playback in HFP at phone quality.
 
+### The first audio use of a process waits for the component list
+
+The first `AVAudioEngine` of a process, and its input node, make macOS hand
+over the audio component list. That call is synchronous. When the service that
+answers it (`com.apple.audio.AudioComponentRegistrar`) is down, launchd starts
+it and it scans the Carbon components before replying. On 2026-12-22 the first
+dictation after launch took **1,527 ms** from the key to the microphone; the
+next three took 68, 71 and 72 ms. The scan alone took 1.31 s, the main thread
+was stuck the whole time, and the speech in it was not recorded. Two taps made
+during the wait arrived together at the end: a dictation of 0 samples and a
+refusal. The service quits and comes back by itself through the day: 12 scans
+of 1.1 to 2.8 s between 07:20 and 16:03.
+
+At launch, NeverType looks up the HAL output unit with `AudioComponentFindNext`
+on a detached high priority task (`AudioComponents.warmUp`), which pays the
+wait while nobody speaks. With the service up the lookup costs 3 to 14 ms in a
+new process and 0.001 ms the second time. The session log says
+`audio components: ready in N ms`.
+
 ---
 
 ## macOS: things that vanish without an error
