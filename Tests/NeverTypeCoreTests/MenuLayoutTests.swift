@@ -272,6 +272,74 @@ struct MenuLayoutTests {
                              logged: ["log(\"microphone: waiting alert shown\")"])
     }
 
+    /// The key without a model (never-type-nucleo part 2b). The decision and
+    /// the order are the cycle's (`pressWithoutModel`); here, that the state
+    /// it reads is the app's own record of the load, and that its alert is
+    /// one more behind the shared gate, with one button, since there is no
+    /// page to open: the way out is to fix what the reason names and reopen.
+    /// The reason is `modelStatus`, written before `modelState` at the end of
+    /// the load, so a `.notLoaded` always finds it there.
+    @Test("the trigger without a model reaches its alert, which gives the load's reason")
+    func modelMissingWiring() throws {
+        let source = try Self.mainSource()
+        try Self.expectAlert("private func showModelMissingAlert() {", in: source,
+                             title: "\"NeverType could not load its model\"",
+                             text: "DictationAttempt.modelWarningText(reason: modelStatus)",
+                             buttons: ["\"OK\""],
+                             shown: ["_ = alert.runModal()"])
+    }
+
+    /// A second copy launched together with the first used to read both files
+    /// before the lock sent it away: reading one it could not decode, it set
+    /// that file aside, and the first copy, which had read it fine, went on
+    /// saving to a name that was no longer there (never-type-nucleo part 2b).
+    /// The lock, the log, the two reads, and each problem in the log, in that
+    /// order, with no read anywhere else in the file.
+    @Test("the history and the vocabulary are read only after the instance lock, and their problems logged")
+    func personFilesAfterTheLock() throws {
+        let source = try Self.mainSource()
+        let code = source.components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.hasPrefix("//") }
+        // The type's own name before the parenthesis, not the end of a longer
+        // one: `openVocabulary(` is a selector, not a read.
+        func makes(_ type: String, _ line: String) -> Bool {
+            line.components(separatedBy: type + "(").dropLast().contains { before in
+                !(before.last.map { $0.isLetter || $0.isNumber || $0 == "_" } ?? false)
+            }
+        }
+        #expect(code.filter { makes("TranscriptHistory", $0) } == [
+            "history = TranscriptHistory(url: Self.historyURL)",
+        ], "the history is read in one place")
+        #expect(code.filter { makes("Vocabulary", $0) } == [
+            "vocabulary = Vocabulary(url: Self.vocabularyURL)",
+        ], "the vocabulary is read in one place")
+        #expect(code.filter { $0.hasPrefix("private var history") || $0.hasPrefix("private let history")
+                              || $0.hasPrefix("private lazy var history") } == [
+            "private var history: TranscriptHistory!",
+        ], "a property with a value would read the file when the delegate is made, before the lock")
+        #expect(code.filter { $0.hasPrefix("private var vocabulary:") || $0.hasPrefix("private let vocabulary")
+                              || $0.hasPrefix("private lazy var vocabulary =") } == [
+            "private var vocabulary: Vocabulary!",
+        ], "a property with a value would read the file when the delegate is made, before the lock")
+
+        let launch = Self.codeLines(try Self.body(
+            of: "func applicationDidFinishLaunching(_ notification: Notification) {", in: source))
+        let order = [
+            "guard Self.acquireInstanceLock() else {",
+            "let ranBefore = startLog()",
+            "history = TranscriptHistory(url: Self.historyURL)",
+            "vocabulary = Vocabulary(url: Self.vocabularyURL)",
+            "for problem in [history.loadProblem, vocabulary.loadProblem] {",
+            "if let problem { log(problem) }",
+        ]
+        let positions = order.map { launch.firstIndex(of: $0) }
+        #expect(positions.allSatisfy { $0 != nil }, "launch:\n\(launch)")
+        let found = positions.compactMap { $0 }
+        #expect(found == found.sorted() && found.first == 0,
+                "the lock first, then the log, the two reads and the problems: \(positions)")
+    }
+
     /// The `permissions:` line at launch, before the prompts, and the call
     /// that writes it. Audit S16 removed the first and stayed green.
     @Test("the permissions line is written at launch, before and after the prompts")
@@ -356,6 +424,11 @@ struct MenuLayoutTests {
             "return",
             "}",
             "let ranBefore = startLog()",
+            "history = TranscriptHistory(url: Self.historyURL)",
+            "vocabulary = Vocabulary(url: Self.vocabularyURL)",
+            "for problem in [history.loadProblem, vocabulary.loadProblem] {",
+            "if let problem { log(problem) }",
+            "}",
             "removeLegacyTranscriptFile()",
             "storeFirstPauseMedia(ranBefore: ranBefore)",
             "statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)",
@@ -423,6 +496,7 @@ struct MenuLayoutTests {
             "var microphoneAccess: MicrophoneAccess {",
             "var accessibilityGranted: Bool {",
             "var microphoneRequestPending: Bool {",
+            "var modelLoadState: ModelState {",
             "var isRecording: Bool {",
             "var mediaPauseEnabled: Bool {",
             "var recordedSamples: [Float] {",
@@ -437,6 +511,7 @@ struct MenuLayoutTests {
             "func askMicrophoneAgain() {",
             "func presentMicrophoneWaitingAlert() {",
             "func presentMicrophoneAlert() {",
+            "func presentModelAlert() {",
             "func startRecording() throws {",
             "func stopRecording() -> URL? {",
             "func cancelRecording() {",
@@ -460,8 +535,8 @@ struct MenuLayoutTests {
         ], "the members the cycle is given:\n\(members)")
         // Every line of the extension is a member, a body held below, or a
         // closing brace: nothing between two members.
-        #expect(Self.codeLines(surroundings).count == 37 * 3 + 2,
-                "37 members of one line each, the transcription's on three:\n\(surroundings)")
+        #expect(Self.codeLines(surroundings).count == 39 * 3 + 2,
+                "39 members of one line each, the transcription's on three:\n\(surroundings)")
     }
 
     /// The model state is recorded in one place, the end of the load held
@@ -505,6 +580,8 @@ struct MenuLayoutTests {
             ("func drawIcon(_ visual: StatusVisual) {", ["render(visual)"]),
             ("func writeLog(_ line: String) {", ["log(line)"]),
             ("func presentAccessibilityAlert() {", ["showAccessibilityRequiredAlert()"]),
+            ("var modelLoadState: ModelState {", ["modelState"]),
+            ("func presentModelAlert() {", ["showModelMissingAlert()"]),
             ("func startRecording() throws {", ["try recorder.start()"]),
             ("var mediaPauseEnabled: Bool {", ["Self.pausesMedia"]),
             ("func playStartTone() {", ["Feedback.started()"]),
@@ -847,10 +924,7 @@ struct MenuLayoutTests {
             "item.submenu = handsFreeMenu(enabled: enabled)",
             "return item",
             "case .vocabulary:",
-            "let counts = vocabulary.terms.count + vocabulary.replacements.count",
-            "let title = counts > 0",
-            "? \"Vocabulary (\\(vocabulary.terms.count) terms, \\(vocabulary.replacements.count) replacements)…\"",
-            ": \"Vocabulary…\"",
+            "let title = MenuLayout.vocabularyTitle(terms: vocabulary.terms.count, replacements: vocabulary.replacements.count)",
             "return action(title, #selector(openVocabulary))",
             "case .pillAlwaysVisible(let enabled):",
             "let item = action(\"Always Show Pill\", #selector(togglePillAlwaysVisible))",
@@ -1326,5 +1400,22 @@ struct MenuLayoutTests {
         let withNotice = MenuLayout.rows(for: conditions(startsAtLogin: true, needsApproval: true, updateCheck: true))
         #expect(Array(withNotice.suffix(3)) == [.openLoginItems, .checkForUpdates, .quit],
                 "the Login Items notice keeps its place under the login item; the check stays next to Quit")
+    }
+
+    /// The menu used to say "1 terms, 1 replacements": the counts were
+    /// pasted into a plural in `main.swift`, where no test could read the
+    /// result (never-type-nucleo part 2b).
+    @Test("the vocabulary title counts each kind in the singular or the plural, and is bare when empty",
+          arguments: [
+            (0, 0, "Vocabulary…"),
+            (1, 0, "Vocabulary (1 term, 0 replacements)…"),
+            (0, 1, "Vocabulary (0 terms, 1 replacement)…"),
+            (1, 1, "Vocabulary (1 term, 1 replacement)…"),
+            (2, 1, "Vocabulary (2 terms, 1 replacement)…"),
+            (1, 2, "Vocabulary (1 term, 2 replacements)…"),
+            (12, 30, "Vocabulary (12 terms, 30 replacements)…"),
+          ])
+    func vocabularyTitle(terms: Int, replacements: Int, title: String) {
+        #expect(MenuLayout.vocabularyTitle(terms: terms, replacements: replacements) == title)
     }
 }

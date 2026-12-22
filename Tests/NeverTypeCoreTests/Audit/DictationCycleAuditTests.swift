@@ -33,6 +33,7 @@ struct DictationCycleAuditTests {
         var microphoneAccess: MicrophoneAccess { .authorized }
         var accessibilityGranted: Bool { true }
         var microphoneRequestPending: Bool { false }
+        var modelLoadState: ModelState { .ready }
         var isRecording: Bool { recording }
         var mediaPauseEnabled: Bool { false }
         var recordedSamples: [Float] { samples }
@@ -48,6 +49,7 @@ struct DictationCycleAuditTests {
         func askMicrophoneAgain() {}
         func presentMicrophoneWaitingAlert() {}
         func presentMicrophoneAlert() {}
+        func presentModelAlert() {}
         func startRecording() throws { recording = true }
         func stopRecording() -> URL? {
             recording = false

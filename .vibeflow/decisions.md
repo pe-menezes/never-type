@@ -3,6 +3,27 @@
 Registro das decisões de arquitetura, a mais recente primeiro. O backlog guarda
 a lista curta em "Decidido e fechado"; aqui fica o contexto de cada uma.
 
+### 2026-12-21: Sem modelo, a tecla avisa em vez de gravar
+**Decision:** Com as duas permissões certas e o modelo em `.notLoaded`, a tecla
+não grava (`DictationAttempt.showModelWarning`): ícone cortado, linha
+"model not loaded: recording did not start" no log e, depois de devolver `false`
+ao monitor, um aviso com um botão só, atrás do mesmo `permissionAlertGate` dos
+avisos de permissão. O texto (`DictationAttempt.modelWarningText`) diz que a
+gravação não começou, traz o motivo que o carregamento devolveu (`modelStatus`,
+que nomeia o script quando há um) e manda sair do NeverType e abrir de novo
+depois de resolver. A bolinha não muda, como na recusa por permissão, e uma
+falha à mostra continua à mostra. `.loading` e `.noMetal` gravam como antes.
+**Context:** Aprovado pela pessoa que usa o app em 2026-12-21, na lista de
+comportamentos da parte 2b de never-type-nucleo. O modelo só carrega na
+abertura (`TranscriptionService.transcribe` falha sem tentar de novo), então
+gravar sem ele gastava o ditado inteiro e só falhava depois de a pessoa falar.
+**Discarded alternatives:** Aviso na frente da permissão que falta (a saída
+dele é reabrir o app, que não resolve permissão nenhuma; a permissão tem saída
+com o app aberto). Recusar também em `.loading` (o modelo pode estar pronto na
+soltura, e a abertura leva segundos). Tentar carregar de novo na tecla (o
+carregamento é de centenas de MB e trava a transcrição; fica para outra
+decisão, se for o caso).
+
 ### 2026-12-21: Mexer no menu guarda a fala, e a bolinha mostra a falha
 **Decision:** Trocar a tecla, trocar a segunda tecla com o gesto dela em curso,
 abrir o painel de captura ou ligar e desligar o mãos-livres no meio de uma

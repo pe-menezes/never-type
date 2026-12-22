@@ -134,6 +134,84 @@ struct DictationAttemptTests {
         #expect(decision == .waitForTranscription)
     }
 
+    // MARK: - The model
+
+    /// Every state the model load can be in, in the order the app goes
+    /// through them.
+    static let modelStates: [ModelState] = [.loading, .ready, .notLoaded, .noMetal]
+
+    /// Decided on 2026-12-21 by the person who uses the app (never-type-nucleo
+    /// part 2b): without a model the key used to record, and the failure only
+    /// came once the person had finished speaking. The model loads only at
+    /// launch, so a model that did not load will not be there at the release
+    /// either. Still loading, it may be by then, and without Metal it is slow
+    /// but works: both record as before.
+    @Test("with both permissions, only a model that did not load refuses the recording",
+          arguments: modelStates)
+    func modelWithBothPermissions(model: ModelState) {
+        let decision = DictationAttempt.decide(
+            microphone: .authorized,
+            accessibilityAuthorized: true,
+            model: model)
+
+        let expected: DictationAttempt = model == .notLoaded ? .showModelWarning : .startRecording
+        #expect(decision == expected, "\(model): got \(decision)")
+        #expect(decision.startsRecording == (model != .notLoaded))
+    }
+
+    /// The reads a key press can come with, apart from the model, where
+    /// something other than the model stands in the way.
+    enum Blocker: CaseIterable, Sendable {
+        case accessibility, microphoneUnanswered, microphoneDenied, microphoneRestricted,
+             requestInFlight, transcribing
+
+        var microphone: MicrophoneAccess {
+            switch self {
+            case .accessibility: return .authorized
+            case .microphoneUnanswered, .requestInFlight, .transcribing: return .notDetermined
+            case .microphoneDenied: return .denied
+            case .microphoneRestricted: return .restricted
+            }
+        }
+        var accessibility: Bool { self != .accessibility }
+        var pending: Bool { self == .requestInFlight }
+        var isTranscribing: Bool { self == .transcribing }
+    }
+
+    /// A permission missing keeps its own answer whatever the model says: its
+    /// alert has a way out the person can take now, and the model's says to
+    /// quit and open again, which would not fix the permission.
+    @Test("with a permission missing or a transcription running, the model changes nothing",
+          arguments: modelStates, Blocker.allCases)
+    func modelBehindTheOtherAnswers(model: ModelState, blocker: Blocker) {
+        let withModel = DictationAttempt.decide(
+            microphone: blocker.microphone,
+            accessibilityAuthorized: blocker.accessibility,
+            isTranscribing: blocker.isTranscribing,
+            microphoneRequestPending: blocker.pending,
+            model: model)
+        let withoutModel = DictationAttempt.decide(
+            microphone: blocker.microphone,
+            accessibilityAuthorized: blocker.accessibility,
+            isTranscribing: blocker.isTranscribing,
+            microphoneRequestPending: blocker.pending)
+
+        #expect(withModel == withoutModel, "\(model), \(blocker): got \(withModel)")
+        #expect(withModel != .showModelWarning && !withModel.startsRecording)
+    }
+
+    /// The reason is the one the load gave back, which names the script when
+    /// there is one, and the way out is to reopen, because the model loads
+    /// only at launch.
+    @Test("the model warning says recording did not start, gives the reason, and says to reopen")
+    func modelWarningText() {
+        let reason = "model not found at /Applications/NeverType.app/model.bin. Run scripts/fetch-model.sh"
+        #expect(DictationAttempt.modelWarningText(reason: reason)
+            == "Recording did not start, because the transcription model did not load: "
+            + "model not found at /Applications/NeverType.app/model.bin. Run scripts/fetch-model.sh. "
+            + "Once that is fixed, quit NeverType and open it again: the model only loads at launch.")
+    }
+
     @Test("a visible warning rejects reentrant presentation until it ends")
     func warningPresentationRejectsReentry() {
         var gate = PresentationGate()

@@ -46,6 +46,7 @@ struct DictationKeepingAuditTests {
         var microphoneAccess: MicrophoneAccess { .authorized }
         var accessibilityGranted: Bool { true }
         var microphoneRequestPending: Bool { false }
+        var modelLoadState: ModelState { .ready }
         var isRecording: Bool { recording }
         var mediaPauseEnabled: Bool { false }
         var recordedSamples: [Float] { samples }
@@ -67,6 +68,7 @@ struct DictationKeepingAuditTests {
         func askMicrophoneAgain() {}
         func presentMicrophoneWaitingAlert() {}
         func presentMicrophoneAlert() {}
+        func presentModelAlert() {}
         func startRecording() throws {
             activity += 1
             if let startError { throw startError }

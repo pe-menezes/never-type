@@ -18,6 +18,12 @@ import NeverTypeCore
 /// - `nevertype.log` — session diagnostics, truncated on every launch. Keeps the
 ///   time and size of each transcription, never the text (see `log(_:)`).
 /// - `vocabulario.json` — the terms and replacements the user entered.
+/// - `historico.unreadable-<date>.json`, `vocabulario.unreadable-<date>.json`:
+///   a history or vocabulary that existed and could not be read at launch, set
+///   aside before anything was saved over it (`UnreadableFile`). "Clear
+///   History" deletes the history's; the vocabulary's stay until removed by hand.
+/// - `.instance.lock`: empty, held with `flock` while the app runs so a second
+///   copy quits (`acquireInstanceLock`).
 /// - `ultima-transcricao.txt`, from the previous version, is deleted on launch.
 ///
 /// Off disk: the text goes through the clipboard to be pasted (restored
@@ -205,13 +211,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// having both would create two sources of truth for the same text.
     private var lastTranscript: String? { history.last?.text }
 
-    private let vocabulary = Vocabulary(
-        url: logURL.deletingLastPathComponent().appendingPathComponent("vocabulario.json"))
+    /// Read in `applicationDidFinishLaunching`, after the instance lock, and
+    /// never before: both read the person's file when they are made, and set
+    /// aside one they cannot read. As values of the delegate they were made
+    /// before the lock, so a second copy launched together with the first
+    /// could set a file aside and quit, leaving the first saving to a name
+    /// that was no longer there. Nothing uses them before launch ends.
+    private var vocabulary: Vocabulary!
     private lazy var vocabularyWindow = VocabularyWindow(vocabulary: vocabulary)
     private let capturePanel = TriggerCapturePanel()
 
-    private let history = TranscriptHistory(
-        url: logURL.deletingLastPathComponent().appendingPathComponent("historico.json"))
+    /// Read after the instance lock, like `vocabulary`, and for the same reason.
+    private var history: TranscriptHistory!
+
+    private static var historyURL: URL {
+        logURL.deletingLastPathComponent().appendingPathComponent("historico.json")
+    }
+
+    private static var vocabularyURL: URL {
+        logURL.deletingLastPathComponent().appendingPathComponent("vocabulario.json")
+    }
 
     private static var legacyTranscriptURL: URL {
         logURL.deletingLastPathComponent().appendingPathComponent("ultima-transcricao.txt")
@@ -254,6 +273,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let ranBefore = startLog()
+        // After the lock, so only the copy that runs reads them and sets a
+        // file aside, and after the log, so a file set aside or left untouched
+        // says so in this session's log. The line carries file names and the
+        // error, never the contents (`UnreadableFile.load`).
+        history = TranscriptHistory(url: Self.historyURL)
+        vocabulary = Vocabulary(url: Self.vocabularyURL)
+        for problem in [history.loadProblem, vocabulary.loadProblem] {
+            if let problem { log(problem) }
+        }
         removeLegacyTranscriptFile()
         storeFirstPauseMedia(ranBefore: ranBefore)
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -783,6 +811,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ = alert.runModal()
     }
 
+    /// The key with no model: recording did not start, here is the reason the
+    /// load gave, and the way out, which ends with reopening because the model
+    /// loads only at launch. Before 2026-12-21 the key recorded and the
+    /// failure only came after the person had spoken. One button: there is no
+    /// page to open. `modelStatus` is written before `modelState` at the end
+    /// of the load, so with `.notLoaded` it already holds the reason.
+    private func showModelMissingAlert() {
+        guard permissionAlertGate.begin() else { return }
+        defer { permissionAlertGate.end() }
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "NeverType could not load its model"
+        alert.informativeText = DictationAttempt.modelWarningText(reason: modelStatus)
+        alert.addButton(withTitle: "OK")
+        _ = alert.runModal()
+    }
+
     // MARK: - Menu
 
     /// Rebuilt from scratch on every opening, from the state of that moment.
@@ -871,10 +917,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return item
 
         case .vocabulary:
-            let counts = vocabulary.terms.count + vocabulary.replacements.count
-            let title = counts > 0
-                ? "Vocabulary (\(vocabulary.terms.count) terms, \(vocabulary.replacements.count) replacements)…"
-                : "Vocabulary…"
+            let title = MenuLayout.vocabularyTitle(terms: vocabulary.terms.count, replacements: vocabulary.replacements.count)
             return action(title, #selector(openVocabulary))
 
         case .pillAlwaysVisible(let enabled):
@@ -1263,6 +1306,10 @@ extension AppDelegate: DictationSurroundings {
         microphoneRequest.isPending
     }
 
+    var modelLoadState: ModelState {
+        modelState
+    }
+
     var isRecording: Bool {
         recorder.isRecording
     }
@@ -1317,6 +1364,10 @@ extension AppDelegate: DictationSurroundings {
 
     func presentMicrophoneAlert() {
         showMicrophoneRequiredAlert()
+    }
+
+    func presentModelAlert() {
+        showModelMissingAlert()
     }
 
     func startRecording() throws {
