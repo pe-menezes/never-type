@@ -105,7 +105,7 @@ struct DictationKeepingAuditTests {
             return answer
         }
         func applyReplacements(to text: String) -> String { text }
-        func addToHistory(_ text: String) { activity += 1; history.append(text) }
+        func addToHistory(_ text: String) -> Bool { activity += 1; history.append(text); return true }
         func insert(_ text: String) -> TextInjector.Outcome {
             activity += 1
             inserts.append(text)
@@ -117,6 +117,14 @@ struct DictationKeepingAuditTests {
             // The cycle's code after the wait runs in this same turn.
             waitsOver += 1
         }
+        // Members added in part 3b, only so this fake compiles: the audit
+        // never clicks "Transcribe Again".
+        func pendingAudioOldestFirst() -> [URL] { [] }
+        func loadPendingAudio(_ url: URL) async -> Result<[Float], TranscriptionFailure> {
+            .failure(TranscriptionFailure(reason: "not in this audit"))
+        }
+        func pendingAudioExists(_ url: URL) -> Bool { false }
+        func promotePendingAudio(_ url: URL) -> String? { nil }
     }
 
     private struct OpenFailed: Error {}

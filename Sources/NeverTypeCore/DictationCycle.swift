@@ -84,12 +84,27 @@ public protocol DictationSurroundings: AnyObject {
                     onProgress: @escaping @Sendable (Int) -> Void) async
         -> Result<(text: String, ms: Int), TranscriptionFailure>
     func applyReplacements(to text: String) -> String
-    func addToHistory(_ text: String)
+    /// Puts the text in the history, and answers whether the history with it
+    /// reached the disk (`TranscriptHistory.lastSaveReachedDisk`).
+    func addToHistory(_ text: String) -> Bool
     func insert(_ text: String) -> TextInjector.Outcome
     /// How long a short warning stays before it goes back to rest: a failure
     /// on the icon and the pill, or a refusal from the menu on the icon only.
     /// Two seconds in the app.
     func waitBeforeSettling() async
+
+    // "Transcribe Again": the audio in `pending/` (`KeptAudio`).
+    /// The queue, oldest first (`KeptAudio.pendingOldestFirst`).
+    func pendingAudioOldestFirst() -> [URL]
+    /// The samples of one file, read off the main thread
+    /// (`KeptAudio.samples(of:)`), or why it cannot be read.
+    func loadPendingAudio(_ url: URL) async -> Result<[Float], TranscriptionFailure>
+    /// Whether the file is still on disk: "Clear History…" can delete it
+    /// while it is transcribed.
+    func pendingAudioExists(_ url: URL) -> Bool
+    /// The file to `last.wav` (`KeptAudio.promote`), and the line for the
+    /// log when that fails.
+    func promotePendingAudio(_ url: URL) -> String?
 }
 
 /// Record, transcribe, deliver, and every way a dictation fails.
@@ -141,6 +156,18 @@ public final class DictationCycle {
     private var pillWarning: Int?
     private var lastWarning = 0
 
+    /// "Transcribe Again" has a session of its own, beside the dictation's.
+    private var retrySession = TranscriptionSession()
+    /// Whether the pill, the icon and the failure that stays are the
+    /// queue's. Set when it starts, and taken by a dictation that starts
+    /// recording or whose recorder fails to open: from then on the queue's
+    /// progress and end touch nothing the person sees, and never erase a
+    /// newer failure.
+    private var retryOwnsDisplay = false
+    /// The file of the queue running, by number, so a late progress report
+    /// of a file already done does not move the pill.
+    private var retryFile = 0
+
     public init(surroundings: any DictationSurroundings) {
         self.surroundings = surroundings
     }
@@ -154,6 +181,64 @@ public final class DictationCycle {
     /// normal icon over a transcription that had failed, while the pill said
     /// otherwise.
     public var showsFailure: Bool { standingFailure || iconWarning != nil }
+
+    /// Whether "Transcribe Again" is running its queue. Not `isTranscribing`,
+    /// which refuses the key, silences the icon rule and holds the update
+    /// check, and goes on speaking of the dictation alone: with one session
+    /// for both, the release of a dictation made during the queue fell in
+    /// the `guard` of `transcriptionSession.begin()` in `finishRecording`,
+    /// and the speech was gone with no line and the pill stuck (audit of
+    /// part 2).
+    public var transcribingAgain: Bool { retrySession.isTranscribing }
+
+    /// From the menu's "Transcribe Again": the audio in `pending/`, oldest
+    /// first, one at a time, into the history and never pasted. Nothing
+    /// calls it on its own: no retry at launch, no limit, no deadline, and
+    /// deleting is the person's (decided on 2026-12-21, "the audio stays on
+    /// the Mac until it becomes text").
+    ///
+    /// The menu greys the line during a dictation and while the queue runs,
+    /// and the click asks both again, because a menu already open is not
+    /// redrawn. With no model, the key's alert.
+    public func transcribeAgain() {
+        guard !surroundings.isRecording, !transcriptionSession.isTranscribing else {
+            surroundings.writeLog("transcribe again: ignored, a dictation is in progress")
+            return
+        }
+        guard !retrySession.isTranscribing else {
+            surroundings.writeLog("transcribe again: ignored, it is already running")
+            return
+        }
+        // The shape of the key's refusal (`DictationAttempt`): a model still
+        // loading is waited for by the transcription itself.
+        guard surroundings.modelLoadState != .notLoaded else {
+            surroundings.drawIcon(.blocked)
+            surroundings.writeLog("model not loaded: transcribe again did not start")
+            Task { @MainActor [weak self] in
+                self?.surroundings.presentModelAlert()
+            }
+            return
+        }
+        let queue = surroundings.pendingAudioOldestFirst()
+        guard !queue.isEmpty else {
+            surroundings.writeLog("transcribe again: nothing in pending/")
+            return
+        }
+        guard let session = retrySession.begin() else { return }
+        // It starts the way a dictation starts: the failure that stays and
+        // the short warnings on show go, and the pill and the icon are the
+        // queue's until a dictation takes them.
+        standingFailure = false
+        iconWarning = nil
+        pillWarning = nil
+        retryOwnsDisplay = true
+        surroundings.settleIconAtRest()
+        surroundings.pillTranscribing()
+        surroundings.writeLog("transcribe again: \(queue.count) audio file\(queue.count == 1 ? "" : "s") in pending/, oldest first")
+        Task { @MainActor in
+            await self.runAgain(queue, session: session)
+        }
+    }
 
     /// Returns whether a `.pressed` event started recording. The monitor uses a
     /// refusal to reset its own latch before the release can arm hands-free.
@@ -231,6 +316,8 @@ public final class DictationCycle {
                 standingFailure = false
                 iconWarning = nil
                 pillWarning = nil
+                // The dictation comes first: the pill is its own from here.
+                retryOwnsDisplay = false
                 latched = false
                 recorderErrored = false
                 // After the microphone opened, so a recording that failed to
@@ -241,6 +328,8 @@ public final class DictationCycle {
                 surroundings.showPill()
                 return true
             } catch {
+                // Its failure is newer than anything the queue would show.
+                retryOwnsDisplay = false
                 failUntilTheNextRecording()
                 surroundings.writeLog("failed to start recording: \(error)")
                 return false
@@ -391,14 +480,174 @@ public final class DictationCycle {
 
     /// Throws the running recording away: the tone, the pill and the icon all
     /// go back to rest, and the audio is not transcribed.
+    ///
+    /// A cancelled press is not a dictation. The key can be a modifier (Right
+    /// ⌘ by default), and a shortcut with it starts recording and cancels when
+    /// the other key arrives: the press took the pill from the queue for good,
+    /// it left the screen with the file still running, and the rest waited for
+    /// a click with nothing dictated. With the queue still running, the pill
+    /// goes back to it, in "transcribing". A file that ended during the press
+    /// already stopped the queue, and the rest waits, as before.
     private func discardRecording(reason: String) {
         latched = false
         surroundings.playDiscardTone()
         surroundings.cancelRecording()
         resumeMedia()
-        surroundings.hidePill()
+        if retrySession.isTranscribing {
+            retryOwnsDisplay = true
+            surroundings.pillTranscribing()
+        } else {
+            surroundings.hidePill()
+        }
         surroundings.settleIconAtRest()
         surroundings.writeLog("cancelled: \(reason)")
+    }
+
+    /// Why the queue stopped before its end.
+    private enum AgainStop {
+        case dictation
+        case deleted
+        case historyFull
+    }
+
+    /// The queue of "Transcribe Again", one file at a time. A dictation that
+    /// starts in the middle lets the file running end, since the whisper
+    /// context does one transcription at a time and `Transcriber` cannot
+    /// abort, and the rest waits for another click.
+    private func runAgain(_ queue: [URL], session: UUID) async {
+        var became = 0
+        var empty = 0
+        var emptyOfASecond = false
+        var failed: [URL] = []
+        var tried = 0
+        var stop: AgainStop?
+        files: for url in queue {
+            guard retryOwnsDisplay else {
+                stop = .dictation
+                break
+            }
+            // The history keeps `limit` texts: past that, the first texts of
+            // this click would leave it while their audio had already become
+            // `last.wav` and been replaced by the next. Counted in texts that
+            // went in, not files tried, or audio that always fails at the
+            // front would keep the queue from ever reaching the rest.
+            guard became < TranscriptHistory.limit else {
+                stop = .historyFull
+                break
+            }
+            tried += 1
+            // The ring only goes forward between two zeros, and the zero comes
+            // when the pill enters "transcribing": entered once, at the click,
+            // it stayed full from the second file on. The first file entered
+            // it with the click.
+            if tried > 1 { surroundings.pillTranscribing() }
+            retryFile += 1
+            let file = retryFile
+            let name = "pending/" + url.lastPathComponent
+            let samples: [Float]
+            switch await surroundings.loadPendingAudio(url) {
+            case .failure(let failure):
+                // Finding L4 of part 3: a header cut by a power loss reaches
+                // `pending/` with no audio. It stays, the person deletes it.
+                // The line does not say so: a file deleted before the read
+                // fails here too, and the summary counts what stays.
+                surroundings.writeLog("transcribe again: \(name) could not be read (\(failure.reason))")
+                failed.append(url)
+                continue files
+            case .success(let read):
+                samples = read
+            }
+            // A dictation that started during the read: this file has not
+            // reached the model, and handed over now it would make the
+            // dictation's text wait for it.
+            guard retryOwnsDisplay else {
+                tried -= 1
+                stop = .dictation
+                break files
+            }
+            surroundings.writeLog("transcribing again \(name): \(samples.count) samples (\(String(format: "%.1f", Double(samples.count) / AudioSpec.sampleRate)) s)")
+            let report: @Sendable (Int) -> Void = { percent in
+                Task { @MainActor in
+                    guard self.retryOwnsDisplay, self.retryFile == file, self.retrySession.accepts(session) else { return }
+                    self.surroundings.pillProgress(percent: percent)
+                }
+            }
+            let result = await surroundings.transcribe(samples, prompt: surroundings.vocabularyPrompt, onProgress: report)
+            switch result {
+            case .failure(let failure):
+                surroundings.writeLog("TRANSCRIPTION FAILED again for \(name): \(failure.reason); it stays in pending/")
+                failed.append(url)
+            case .success(let result):
+                let corrected = surroundings.applyReplacements(to: result.text)
+                var line = "transcribed again in \(result.ms) ms: \(result.text.count) chars"
+                if corrected != result.text { line += ", \(corrected.count) after replacements" }
+                surroundings.writeLog(line)
+                // Read on disk right before the history, in the same turn,
+                // with no suspension until the history and the rename: an
+                // audio the person deleted while it was transcribed does not
+                // come back as text.
+                guard surroundings.pendingAudioExists(url) else {
+                    surroundings.writeLog("\(name) was deleted while it was transcribed again: its text was dropped, and the queue stops")
+                    stop = .deleted
+                    break files
+                }
+                // Spaces only are empty here, because the history keeps none
+                // of them: a replacement that deletes a word can leave a space.
+                if corrected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    // Empty becomes `last.wav` too, as a dictation's does, or
+                    // the line would stay in the menu for good. From a second
+                    // on it is the dictation's two-second failure.
+                    surroundings.writeLog("\(name) came back empty: nothing for the history")
+                    empty += 1
+                    if Double(samples.count) >= AudioSpec.sampleRate { emptyOfASecond = true }
+                } else {
+                    became += 1
+                    // Only once the history with the text is on disk (part
+                    // 3's order). A write that failed, or a blocked history,
+                    // left the text in memory alone, and the next file
+                    // replaced its audio in `last.wav`: on quitting, both were
+                    // gone. The text stays in the menu, the audio in
+                    // `pending/`: one copy too many, never one too few, as a
+                    // `promote` that fails.
+                    guard surroundings.addToHistory(corrected) else {
+                        surroundings.writeLog("transcribe again: the history could not be saved to disk, so \(name) stays in pending/; its text is in the menu")
+                        continue files
+                    }
+                }
+                if let line = surroundings.promotePendingAudio(url) { surroundings.writeLog(line) }
+            }
+        }
+        retrySession.finish(session)
+        // What failed and is still on disk: "Clear History…" may have taken
+        // it, and a failure with nothing behind it would stay for nothing.
+        let stays = failed.filter { surroundings.pendingAudioExists($0) }
+        var summary = "transcribe again: \(became) became text, \(empty) came back empty, \(stays.count) failed and stay in pending/"
+        if let stop {
+            // Only what is still on disk waits: with "Clear History…" in the
+            // middle, nothing was left, and the line said otherwise.
+            let waiting = queue.dropFirst(tried).filter { surroundings.pendingAudioExists($0) }.count
+            if waiting > 0 {
+                let why: String
+                switch stop {
+                // Not "started": a recorder that never opened stops it too.
+                case .dictation: why = "a dictation came first"
+                case .deleted: why = "an audio was deleted"
+                case .historyFull: why = "the history keeps \(TranscriptHistory.limit) texts and this click made that many"
+                }
+                summary += "; \(waiting) not tried, because \(why): \(waiting == 1 ? "it waits" : "they wait") for another click"
+            }
+        }
+        surroundings.writeLog(summary)
+        guard retryOwnsDisplay else { return }
+        retryOwnsDisplay = false
+        if !stays.isEmpty {
+            failUntilTheNextRecording()
+        } else if emptyOfASecond {
+            failBriefly()
+        } else {
+            surroundings.hidePill()
+            surroundings.settleIconAtRest()
+        }
     }
 
     /// The slash and the failed pill, kept until a dictation starts recording.
@@ -497,7 +746,9 @@ public final class DictationCycle {
             }
             return
         }
-        surroundings.addToHistory(text)
+        // The answer is the queue's: this text is pasted too, and the
+        // dictation's audio follows part 3's rule.
+        _ = surroundings.addToHistory(text)
 
         guard destination == .cursor else {
             keepAudio(file, as: .last)

@@ -81,8 +81,9 @@ compilação, preparação dos modelos e atualização baixam código-fonte,
 dependências e modelos quando você os executa.
 
 O NeverType guarda as últimas 30 transcrições, o áudio do último ditado, o
-áudio de cada ditado cuja transcrição falhou (guardado até virar texto ou você
-apagar), seu vocabulário e um log de diagnóstico em
+áudio de cada ditado cuja transcrição falhou (guardado até o **Transcribe
+Again**, no menu, transformá-lo em texto, ou até você apagar), seu vocabulário
+e um log de diagnóstico em
 `~/Library/Application Support/NeverType/`, sem criptografia própria do app.
 O log registra tempo e tamanho da transcrição, sem o texto. **Clear History…**,
 na raiz do menu, pergunta antes e então apaga as transcrições e o áudio

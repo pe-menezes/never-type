@@ -629,3 +629,201 @@ struct KeptAudioTests {
         #expect(!FileManager.default.fileExists(atPath: kept.lastURL.path))
     }
 }
+
+/// The audio in `pending/` on its way back to text (part 3b): the order of the
+/// queue, the samples read off the main thread, and the passage to `last.wav`.
+@Suite("Kept audio, transcribed again")
+struct KeptAudioAgainTests {
+
+    private static let utc = TimeZone(identifier: "UTC")!
+    private static let base = ISO8601DateFormatter().date(from: "2026-12-21T21:13:05Z")!
+
+    private func tempFolder() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nevertype-again-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    private func kept(_ folder: URL, replace: KeptAudio.Move? = nil, load: KeptAudio.Load? = nil) -> KeptAudio {
+        KeptAudio(folder: folder,
+                  replace: replace ?? KeptAudio.defaultReplace,
+                  load: load ?? KeptAudio.defaultLoad,
+                  now: { Date(timeIntervalSince1970: 0) },
+                  timeZone: Self.utc)
+    }
+
+    /// A file in `pending/` with `frames` of the recorder's format, last
+    /// written `seconds` after the base date.
+    @discardableResult
+    private func pending(_ name: String, in kept: KeptAudio, frames: Int = 1_600, seconds: Double = 0) throws -> URL {
+        let url = kept.pendingFolder.appendingPathComponent(name)
+        try TestWAV.write(to: url, frames: frames)
+        try TestWAV.setModified(url, Self.base.addingTimeInterval(seconds))
+        return url
+    }
+
+    /// A WAV in a format the recorder does not write, by `AVAudioFile`.
+    private func foreign(_ url: URL, rate: Double, channels: Int, float: Bool, bits: Int = 16) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: rate,
+            AVNumberOfChannelsKey: channels,
+            AVLinearPCMBitDepthKey: bits,
+            AVLinearPCMIsFloatKey: float,
+            AVLinearPCMIsBigEndianKey: false,
+        ]
+        let file = try AVAudioFile(forWriting: url, settings: settings)
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 800))
+        buffer.frameLength = 800
+        try file.write(from: buffer)
+    }
+
+    private func reason(_ result: Result<[Float], TranscriptionFailure>) -> String? {
+        if case .failure(let failure) = result { return failure.reason }
+        return nil
+    }
+
+    /// Synchronous, so an async test can ask.
+    private static func isMainThread() -> Bool { Thread.isMainThread }
+
+    // MARK: - The order
+
+    /// With a suffix, the order of the names is not the order of the
+    /// recordings (audit of part 3, "Para a parte 3b").
+    @Test("the queue goes by the date of the last write, oldest first, and the name only breaks a tie")
+    func oldestFirst() throws {
+        let folder = try tempFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let kept = kept(folder)
+        try pending("20261221-211305.wav", in: kept, seconds: 30)
+        try pending("20261221-211305-2.wav", in: kept, seconds: 10)
+        try pending("20261221-211309.wav", in: kept, seconds: 20)
+        try pending("20261221-211400.wav", in: kept, seconds: 20)
+        try Data("x".utf8).write(to: kept.pendingFolder.appendingPathComponent("mine.wav"))
+
+        #expect(kept.pendingAudio().map(\.lastPathComponent)
+                == ["20261221-211305-2.wav", "20261221-211305.wav", "20261221-211309.wav", "20261221-211400.wav"])
+        #expect(kept.pendingOldestFirst().map(\.lastPathComponent)
+                == ["20261221-211305-2.wav", "20261221-211309.wav", "20261221-211400.wav", "20261221-211305.wav"])
+    }
+
+    @Test("with no pending/ folder the queue is empty")
+    func noFolder() throws {
+        let folder = try tempFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        #expect(kept(folder).pendingOldestFirst().isEmpty)
+    }
+
+    // MARK: - The samples
+
+    @Test("the samples read are the recorder's, sample for sample, and the file is left as it was")
+    func samplesAreTheRecording() async throws {
+        let folder = try tempFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let kept = kept(folder)
+        let url = try pending("20261221-211305.wav", in: kept, frames: 16_000)
+        let before = try Data(contentsOf: url)
+
+        let read = await kept.samples(of: url)
+        #expect(try read.get() == TestWAV.samples(at: url))
+        #expect(try Data(contentsOf: url) == before)
+        #expect(try TestWAV.modified(url) == Self.base)
+    }
+
+    /// An hour of dictation is about 115 MB on disk and twice that in memory:
+    /// read on the main thread, the menu and the key would stop for the read.
+    @Test("the file is read off the main thread")
+    @MainActor
+    func readOffMain() async throws {
+        let folder = try tempFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let onMain = TestBox(nil as Bool?)
+        let kept = kept(folder, load: { url in
+            onMain.set(Thread.isMainThread)
+            return try Data(contentsOf: url)
+        })
+        let url = try pending("20261221-211305.wav", in: kept)
+
+        #expect(Self.isMainThread(), "the test has to call from the main thread")
+        _ = await kept.samples(of: url)
+        #expect(onMain.get() == false, "read on the main thread, or not read at all: \(String(describing: onMain.get()))")
+    }
+
+    @Test("a file that is not the recorder's audio is a failure of that file, untouched, with the reason")
+    func unreadableFiles() async throws {
+        let folder = try tempFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let kept = kept(folder)
+        let dir = kept.pendingFolder
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let missing = dir.appendingPathComponent("20261221-211300.wav")
+        let text = dir.appendingPathComponent("20261221-211301.wav")
+        try Data("not audio at all".utf8).write(to: text)
+        // A header cut by a power loss before `data` (finding L4 of part 3).
+        let cut = dir.appendingPathComponent("20261221-211302.wav")
+        let whole = try pending("20261221-211303.wav", in: kept, frames: 1_600)
+        try Data(try Data(contentsOf: whole).prefix(100)).write(to: cut)
+        let empty = try pending("20261221-211304.wav", in: kept, frames: 0)
+        let cd = dir.appendingPathComponent("20261221-211305.wav")
+        try foreign(cd, rate: 44_100, channels: 1, float: false)
+        let stereo = dir.appendingPathComponent("20261221-211306.wav")
+        try foreign(stereo, rate: 16_000, channels: 2, float: false)
+        let float = dir.appendingPathComponent("20261221-211307.wav")
+        try foreign(float, rate: 16_000, channels: 1, float: true, bits: 32)
+
+        let files = [text, cut, empty, cd, stereo, float]
+        let before = try files.map { try Data(contentsOf: $0) }
+
+        #expect(reason(await kept.samples(of: missing))?.hasPrefix("it could not be opened (NSCocoaErrorDomain ") == true)
+        #expect(reason(await kept.samples(of: text)) == "it is not a WAV file")
+        #expect(reason(await kept.samples(of: cut)) == "it is not a WAV file")
+        #expect(reason(await kept.samples(of: empty)) == "it holds no audio")
+        #expect(reason(await kept.samples(of: cd)) == "it is 44100 Hz with 1 channel, not the recorder's 16000 Hz mono")
+        #expect(reason(await kept.samples(of: stereo)) == "it is 16000 Hz with 2 channels, not the recorder's 16000 Hz mono")
+        #expect(reason(await kept.samples(of: float)) == "it is not 16-bit PCM, the recorder's format")
+        #expect(try files.map { try Data(contentsOf: $0) } == before, "a file that fails is never touched")
+    }
+
+    // MARK: - To last.wav
+
+    @Test("an audio that became text takes the place of last.wav, in one rename, and leaves pending/")
+    func promoteReplacesLast() throws {
+        let folder = try tempFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let kept = kept(folder)
+        try TestWAV.write(to: kept.lastURL, frames: 800)
+        let url = try pending("20261221-211305.wav", in: kept, frames: 1_600)
+        let audio = try Data(contentsOf: url)
+
+        #expect(kept.promote(url) == nil)
+        #expect(try Data(contentsOf: kept.lastURL) == audio)
+        #expect(kept.pendingAudio().isEmpty)
+    }
+
+    @Test("a rename to last.wav that fails leaves the audio in pending/ and the old last.wav, and says so")
+    func promoteThatFails() throws {
+        let folder = try tempFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let kept = kept(folder, replace: { _, _ in throw NSError(domain: NSPOSIXErrorDomain, code: 13) })
+        try TestWAV.write(to: kept.lastURL, frames: 800)
+        let last = try Data(contentsOf: kept.lastURL)
+        let url = try pending("20261221-211305.wav", in: kept)
+
+        #expect(kept.promote(url)
+                == "could not rename pending/20261221-211305.wav to last.wav (NSPOSIXErrorDomain 13): it stays in pending/")
+        #expect(FileManager.default.fileExists(atPath: url.path))
+        #expect(try Data(contentsOf: kept.lastURL) == last)
+    }
+}
+
+/// A value two threads read and write, for a test to see where a closure ran.
+final class TestBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Value
+    init(_ value: Value) { self.value = value }
+    func get() -> Value { lock.lock(); defer { lock.unlock() }; return value }
+    func set(_ new: Value) { lock.lock(); value = new; lock.unlock() }
+}

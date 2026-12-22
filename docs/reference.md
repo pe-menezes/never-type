@@ -138,17 +138,23 @@ as the orb says so:
 | The recorder had an error and no sample at all when it stopped (the log has a line, and the recorder's own error follows) | Until the next dictation starts recording |
 | The text could not go in (secure input, no editable field, the paste failed) | Two seconds |
 | An empty transcription from one second of audio on, or after a recorder error | Two seconds |
+| **Transcribe Again** ended with a file still in `pending/` after failing | Until the next dictation starts recording |
+| **Transcribe Again** ended with nothing failed and an empty text from one second of audio on | Two seconds |
 
 A transcription that failed keeps its audio in `pending/`, under the name its
 log line gives, until it becomes text or you delete it (below, under What
-stays on disk). A dictation whose file never opened has nothing to keep, and
-its log line says the audio could not be kept. A recording the menu ended fails the same way. The end of an
-older two-second failure never takes away a newer one, a dictation that has
-started since, or a failure that lasts until the next recording. A recorder error in the middle of
-a recording slashes the menu bar icon until the release, and the orb keeps
-showing the recording, because the microphone is still open. A refusal from the
-menu (**Start NeverType with macOS**, **Check for Updates…**) and a missing
-permission slash only the menu bar icon.
+stays on disk). A recording the menu ended keeps its audio there too when its
+transcription fails, and shows the same failure. A dictation whose file never
+opened has nothing to keep, and its log line says the audio could not be kept.
+**Transcribe Again** in the menu sends what is in `pending/` back to the model
+(below, under The menu bar menu), and clicking it also puts away a failure
+that stays, as a dictation that starts recording does. The end of an older
+two-second failure never takes away a newer one, a dictation that has started
+since, or a failure that lasts until the next recording. A recorder error in
+the middle of a recording slashes the menu bar icon until the release, and the
+orb keeps showing the recording, because the microphone is still open. A
+refusal from the menu (**Start NeverType with macOS**, **Check for Updates…**)
+and a missing permission slash only the menu bar icon.
 
 Pressing the key when the model did not load at launch does not record. With
 both permissions granted, the menu bar icon is slashed, the log says
@@ -269,6 +275,7 @@ Vocabulary…
 Always Show Pill
 Pause Media While Dictating
 ──────────────
+Transcribe Again (2)
 Copy Last Transcription
 History (30)               >
 Clear History…
@@ -360,6 +367,48 @@ Quit NeverType             ⌘Q
   which happens with the lid closed, when the Mac does not report whether the
   lid is open, or with no built-in microphone, as the HFP note earlier in this
   file says.
+- **Transcribe Again (N)**: appears while `pending/` holds audio that never
+  became text, with how many files. It sends them to the model again, oldest
+  first by the date of each file, with the same vocabulary a dictation uses.
+  What becomes text gets the replacements and goes to the top of the history,
+  never pasted and never on the clipboard, and its audio becomes `last.wav`
+  only once the history with that text is saved on disk. When the history
+  cannot be saved (a full disk, or a history file that could not be set
+  aside), the text stays in the menu, the audio stays in `pending/`, a line in
+  the log says the history could not be saved, and the queue goes on, with no
+  failure on the orb: one copy too many, never one too few. What comes back
+  empty, or with only spaces after the replacements, becomes `last.wav` too,
+  as a dictation's does. What fails again stays in `pending/` with a line in
+  the log, and so does a file that does not open, is not a WAV, or is not in
+  the recorder's format (16 kHz, mono, 16-bit): the app does not convert other
+  formats. One click turns at most 30 audios into text, the size of the
+  history, so none of its texts pushes out another of the same click; the
+  rest waits for another click, and the summary line in the log says why. That
+  is not a failure, and the end is the usual one. Files that fail do not count
+  toward the 30.
+
+  Clicking it puts away a failure that stays, as a dictation that starts
+  recording does. The orb says it is transcribing, with the progress of the
+  file running, from zero for each file, and at the end it rests if
+  everything became text, shows the failure that stays until the next
+  recording if a file failed, or shows the two-second failure if none failed
+  and one of a second or more came back empty. The line is greyed during a
+  dictation, and reads **Transcribing Again…**, greyed, while the queue runs.
+  Nothing repeats on its own, at launch or later: there is no cap on attempts
+  and no deadline, and deleting is yours, with **Clear History…**.
+
+  A dictation comes first. Pressing the key in the middle records at once, the
+  orb becomes the dictation's, and its text is pasted as always. The file
+  running ends, because the model does one transcription at a time and cannot
+  stop halfway, so the dictation's text waits for it; the rest of the queue
+  waits for another click. From then on the queue's progress and end leave the
+  orb and the menu bar icon alone, so they never hide a newer failure. A
+  recording that is cancelled is not a dictation: a shortcut with a modifier
+  key as the trigger starts recording and cancels when the other key arrives,
+  and Esc cancels hands-free. If the file running has not ended, the orb goes
+  back to the queue, transcribing, and the queue goes on; if it ended during
+  the press, the rest waits for another click. An audio deleted while it is
+  transcribed again does not come back as text, and the queue stops there.
 - **Copy Last Transcription**: appears from the first transcription on, with the
   preview in the tooltip.
 - **History**: the last 30, most recent first, with the time and a 44-character
@@ -371,12 +420,13 @@ Quit NeverType             ⌘Q
   dictation running. It asks first, with how many transcriptions and how many
   recordings that never became text it deletes; **Cancel**, Esc and closing
   the alert delete nothing. It deletes only what the question showed: if a
-  dictation ends while the alert is open and the lists change, **Delete**
-  brings the question back, saying the history changed, with the new numbers,
-  and nothing goes until those are confirmed. It deletes everything under What stays on disk
-  that holds what you said, but never the `recording.wav` of a dictation that
-  is recording or being transcribed. Afterwards it checks: a file it could not
-  delete gets a log line and an alert with its name.
+  dictation or **Transcribe Again** ends while the alert is open and the lists
+  change, **Delete** brings the question back, saying the history changed,
+  with the new numbers, and nothing goes until those are confirmed. It deletes
+  everything under What stays on disk that holds what you said, the audio
+  being transcribed again included, but never the `recording.wav` of a
+  dictation that is recording or being transcribed. Afterwards it checks: a
+  file it could not delete gets a log line and an alert with its name.
 - **Start NeverType with macOS**: the app checks its own path when you click,
   since the login item must point at `/Applications` or `~/Applications`. A copy
   running from any other folder is turned down with a log line that says to
@@ -479,8 +529,8 @@ account and filesystem protections.
 |---|---|
 | `historico.json` | the last 30 transcriptions |
 | `recording.wav` | the dictation being recorded or transcribed. The transcription runs on the samples in memory, and this file is their backup copy: a file or folder that fails to open, or a write that fails, never stops or shortens a dictation: the menu bar icon is slashed until the release, and the log says the file failed and the recording went on. A converter that does not open still stops the recording. Cancelling, or a microphone that does not open, leaves no file |
-| `last.wav` | the audio of the last dictation that became text or came back empty, which replaces the one before only once the text is in the history and delivered. A recording with no samples, or a cancelled one, leaves the previous `last.wav` |
-| `pending/<YYYYMMDD-HHMMSS>.wav` | the audio of a dictation whose transcription failed, or of one the app died in (moved at the next launch), kept until it becomes text or you delete it. The name is the date of the file's last write, with a numeric suffix when taken; nothing in this folder is overwritten. Every file that enters it has its WAV header repaired; one that is not a WAV, or whose repair fails, goes as it is, and the log line says so. The log line of the failure gives the name. Each minute of dictation is about 1.9 MB. A rename that fails leaves the file as `recording.wav`, with a log line, and the next dictation moves it to `pending/` before opening its own |
+| `last.wav` | the audio of the last dictation that became text or came back empty, which replaces the one before only once the text is in the history and delivered, or of the last audio from `pending/` that **Transcribe Again** turned into text or that came back empty, once the history with its text is saved on disk. A recording with no samples, or a cancelled one, leaves the previous `last.wav` |
+| `pending/<YYYYMMDD-HHMMSS>.wav` | the audio of a dictation whose transcription failed, or of one the app died in (moved at the next launch), kept until **Transcribe Again** turns it into text, with the history saved on disk, or you delete it. The name is the date of the file's last write, with a numeric suffix when taken; nothing in this folder is overwritten. Every file that enters it has its WAV header repaired; one that is not a WAV, or whose repair fails, goes as it is, and the log line says so. The log line of the failure gives the name. Each minute of dictation is about 1.9 MB. A rename that fails leaves the file as `recording.wav`, with a log line, and the next dictation moves it to `pending/` before opening its own |
 | `nevertype.log` | the session's diagnostics, truncated on every launch. It keeps the time and size of each transcription, never the text |
 | `vocabulario.json` | the terms and replacements you entered |
 | `historico.unreadable-<date>.json`, `vocabulario.unreadable-<date>.json` | a history or vocabulary that existed and could not be read at launch, renamed aside before anything was saved over it, with the date and time it was found. The list starts empty. If the rename fails, the original stays where it was and nothing is saved over it until the app quits |

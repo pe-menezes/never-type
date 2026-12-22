@@ -79,12 +79,20 @@ struct DictationCycleAuditTests {
             return .success(("take of \(samples.count)", 100))
         }
         func applyReplacements(to text: String) -> String { text }
-        func addToHistory(_ text: String) { steps.append(.history(text)) }
+        func addToHistory(_ text: String) -> Bool { steps.append(.history(text)); return true }
         func insert(_ text: String) -> TextInjector.Outcome {
             steps.append(.insert(text))
             return .inserted
         }
         func waitBeforeSettling() async { steps.append(.wait) }
+        // Members added in part 3b, only so this fake compiles: the audit
+        // never clicks "Transcribe Again".
+        func pendingAudioOldestFirst() -> [URL] { [] }
+        func loadPendingAudio(_ url: URL) async -> Result<[Float], TranscriptionFailure> {
+            .failure(TranscriptionFailure(reason: "not in this audit"))
+        }
+        func pendingAudioExists(_ url: URL) -> Bool { false }
+        func promotePendingAudio(_ url: URL) -> String? { nil }
     }
 
     private func turns(until condition: () -> Bool) async {

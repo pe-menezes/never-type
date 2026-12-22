@@ -70,6 +70,8 @@ struct TranscriptionSessionTests {
             "let dictating = recorder.isRecording || cycle.isTranscribing",
             "transcribing: cycle.isTranscribing, model: modelState,",
             "keptFiles: keptAudio.holdsAudio(includingRecording: !(recorder.isRecording || cycle.isTranscribing))",
+            // Part 3b: the menu greys "Transcribe Again" during a dictation.
+            "dictating: recorder.isRecording || cycle.isTranscribing,",
             "guard !recorder.isRecording, !cycle.isTranscribing else {",
             "|| self.cycle.isTranscribing",
         ], "the icon rule, the update check, Clear History and the menu ask the cycle: \(reads)")
