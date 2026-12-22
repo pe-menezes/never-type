@@ -193,7 +193,9 @@ struct StatusIconTests {
         }
     }
 
-    /// A failure the pill is showing keeps the slash on every redraw at rest:
+    /// A failure on show (`DictationCycle.showsFailure`: the one the pill is
+    /// showing, or the two seconds of a refusal from the menu, which slashes
+    /// only the icon) keeps the slash on every redraw at rest:
     /// the end of the model load, the permission watch and an old two-second
     /// wait each drew the normal icon over a transcription that had failed
     /// (audit of never-type-nucleo part 1, with a case run for the wait).

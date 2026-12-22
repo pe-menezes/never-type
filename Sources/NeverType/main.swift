@@ -664,9 +664,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// The icon at rest, by `StatusIcon.redraw`: slashed while a permission is
-    /// missing, the model failed to load, there is no Metal or the pill shows
-    /// a failure (`cycle.showsFailure`), and nothing drawn while dictating,
-    /// because the end of a dictation redraws through `settleIcon`. The normal
+    /// missing, the model failed to load, there is no Metal or a failure is on
+    /// show (`cycle.showsFailure`: the one the pill shows, or the two seconds
+    /// of a refusal from the menu, which slashes only the icon), and nothing
+    /// drawn while dictating, because the end of a dictation redraws through
+    /// `settleIcon`. The normal
     /// icon used to be drawn directly at the end of a dictation, and that hid
     /// the other causes (audits B3 and B7 of part 1b). The decision is the
     /// Core's, under test; this only draws it (audit A1).
@@ -1395,7 +1397,8 @@ extension AppDelegate: DictationSurroundings {
         TextInjector.insert(text)
     }
 
-    /// The two seconds a failure's slash stays on the icon.
+    /// The two seconds of a short warning: a failure on the icon and the
+    /// pill, or a refusal from the menu on the icon only.
     func waitBeforeSettling() async {
         try? await Task.sleep(for: .seconds(2))
     }

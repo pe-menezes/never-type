@@ -59,8 +59,9 @@ what it is, what it requires and how to install it.
 - An empty transcription is dropped. The app writes one line to the log and
   leaves the history as it was. Under one second of audio that is all: a tap
   or a key held by mistake. From one second on, or after the recorder reported
-  an error during that dictation, something was said and nothing came out, so
-  the pill and the menu bar icon show the failure for two seconds.
+  an error during that dictation, the pill and the menu bar icon show the
+  failure for two seconds: the app cannot tell speech that was lost from
+  silence, and whoever spoke needs to know nothing came out.
 - Bluetooth headsets go into narrowband HFP (8 kHz) when their microphone
   opens, and macOS cuts the music on top of it. So with a Bluetooth headset as
   the default input and the lid open, NeverType records from the Mac's
@@ -191,9 +192,10 @@ macOS secure input is on:
 
 Whenever the insertion cannot happen, the menu bar shows the NeverType mark
 with a slash for two seconds, the orb shows the failure for the same two
-seconds, and the log has the reason. Both then go back to normal, unless a missing permission, a model that failed to load or no
-Metal keeps it slashed. The text stays under **Copy Last Transcription** in the
-menu and in `historico.json`.
+seconds, and the log has the reason. Both then go back to normal, except the
+menu bar icon, which stays slashed while a permission is missing, the model
+failed to load or there is no Metal. The text stays under **Copy Last
+Transcription** in the menu and in `historico.json`.
 
 Pasting replaces the selection, the same way a ⌘V would.
 
@@ -350,11 +352,12 @@ Quit NeverType             ⌘Q
   `last.wav`.
 - **Start NeverType with macOS**: the app checks its own path when you click,
   since the login item must point at `/Applications` or `~/Applications`. A copy
-  running from
-  any other folder is turned down with a slash that lasts two seconds or, with a
-  dictation in progress, until it ends if that comes later, and a log line that
-  says to run `install.sh`. If you turn it off in System Settings, the menu says
-  so and offers a shortcut to that pane. What it costs at boot is measured in
+  running from any other folder is turned down with a log line that says to
+  run `install.sh` and a slash on the menu bar icon. The slash lasts two
+  seconds; if they end in the middle of a recording or a transcription, it
+  goes away when that recording or that transcription ends. If you turn it off
+  in System Settings, the menu says so and offers a shortcut to that pane.
+  What it costs at boot is measured in
   [`launch-at-login.md`](launch-at-login.md).
 - **Check for Updates…**: runs `git fetch` on the checkout this build came from
   (`build-app.sh` stamps the path into the bundle) and answers with an alert:
@@ -367,10 +370,11 @@ Quit NeverType             ⌘Q
   nothing checks on a timer or at launch. The line only shows while the
   checkout exists with its `scripts/update.sh`; a copy built without the stamp,
   or whose checkout moved, has no line. Clicked mid-dictation, it refuses with
-  a slash that lasts two seconds or until the dictation ends, whichever comes
-  later; and if a dictation
-  starts while the fetch is still running, the alert waits for it to end rather
-  than taking the focus from the window your text is about to land in.
+  a slash on the menu bar icon. The slash lasts two seconds; if they end in
+  the middle of a recording or a transcription, it goes away when that
+  recording or that transcription ends. If a dictation starts while the fetch
+  is still running, the alert waits for it to end rather than taking the focus
+  from the window your text is about to land in.
 - **Quit NeverType** (⌘Q). Opening the app while it is already running activates
   the running copy, and the new process exits.
 

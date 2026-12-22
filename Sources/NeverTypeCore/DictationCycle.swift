@@ -22,7 +22,7 @@ public struct TranscriptionFailure: Error {
 /// members), and a fake in `DictationCycleTests` writes down every call in the
 /// order it arrives.
 ///
-/// The two seconds of a failure's slash come in here too
+/// The two seconds of a short warning come in here too
 /// (`waitBeforeSettling`), the way `PermissionWatch` takes its interval, so no
 /// test waits on a clock.
 @MainActor
@@ -79,8 +79,9 @@ public protocol DictationSurroundings: AnyObject {
     func applyReplacements(to text: String) -> String
     func addToHistory(_ text: String)
     func insert(_ text: String) -> TextInjector.Outcome
-    /// How long a short failure stays on the icon and the pill before both go
-    /// back to rest: two seconds in the app.
+    /// How long a short warning stays before it goes back to rest: a failure
+    /// on the icon and the pill, or a refusal from the menu on the icon only.
+    /// Two seconds in the app.
     func waitBeforeSettling() async
 }
 
@@ -441,9 +442,10 @@ public final class DictationCycle {
     private func deliver(_ text: String, to destination: Destination, samples: Int, recorderErrored: Bool) {
         guard !text.isEmpty else {
             surroundings.writeLog("empty transcription — nothing to insert")
-            // A second or more of audio that comes back empty is not silence
-            // the person meant: something was said and nothing came out. Under
-            // a second is a tap or a key held by mistake, and stays at rest.
+            // From a second of audio on, an empty text is a failure: the app
+            // cannot tell speech that was lost from silence, and whoever spoke
+            // needs to know nothing came out. Under a second is a tap or a key
+            // held by mistake, and stays at rest.
             // Counted in samples, so a test needs no clock.
             if Double(samples) >= AudioSpec.sampleRate || recorderErrored {
                 failBriefly()

@@ -117,8 +117,10 @@ public enum StatusIcon: Equatable, Sendable {
     /// good dictation cleared the warning until the app was reopened (audits
     /// B3 and B7 of part 1b).
     ///
-    /// `failing` is the failure the pill is showing (`DictationCycle.showsFailure`),
-    /// so the icon and the pill tell the same story: the end of the model
+    /// `failing` is a failure on show (`DictationCycle.showsFailure`): the one
+    /// the pill is showing, or the two seconds of a refusal from the menu,
+    /// which slashes only the icon. With a failure, the icon and the pill
+    /// tell the same story: the end of the model
     /// load, the permission watch and an older two-second wait each drew the
     /// normal icon over a transcription that had failed (audit of
     /// never-type-nucleo part 1).

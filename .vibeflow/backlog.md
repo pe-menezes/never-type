@@ -454,6 +454,15 @@ o tamanho passa a ser outro.
 `Sources/NeverType/RecordingOverlay.swift:303-328` e `:497` ·
 `Sources/NeverType/main.swift:536` e `:540` · `docs/reference.md:122-135`
 
+### U6 · O VoiceOver só lê o estado da bolinha com o cursor dele nela · P
+`PillView.announce` troca o valor de acessibilidade, e nada anuncia a troca:
+nenhum `NSAccessibility.post` avisa o VoiceOver. Quem usa VoiceOver só ouve o
+estado se o cursor dele estiver na bolinha. Vale para todos os estados desde
+antes da parte 2 do never-type-nucleo. O que mais pede anúncio é a falha
+("Needs attention"), porque é o estado que pede atenção.
+*Evidência:* auditoria de never-type-nucleo parte 2 (achado 5) ·
+`Sources/NeverType/RecordingOverlay.swift` (`PillView.announce`)
+
 ---
 
 ## 5. Deixar outra pessoa usar

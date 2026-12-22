@@ -622,6 +622,42 @@ struct MenuLayoutTests {
         ], "the four ways the menu ends an orphan recording, each keeping it: \(orphans)")
     }
 
+    /// The one of the four menu paths with a condition. `isHoldingHandsFreeKey`
+    /// is read before `monitor.handsFreeTrigger = trigger`, because the change
+    /// resets the gesture and the reading after it is always false; and only
+    /// in that case is the recording ended. Ending it always ("Remove
+    /// hands-free key" clicked would end a locked recording the change does not
+    /// touch) or reading the flag inside the `if`, after the change (the
+    /// recording would run on with the monitor reset until the next tap of the
+    /// trigger), both passed `discardWiring` (audit of never-type-nucleo part
+    /// 2, finding 3, M2 and M3).
+    @Test("changing the hands-free key ends only the recording its own gesture held, held whole")
+    func handsFreeKeyWiring() throws {
+        let source = try Self.mainSource()
+        let marker = "private func setHandsFreeTrigger(_ trigger: HotkeyMonitor.Trigger?) {"
+        let body = try Self.body(of: marker, in: source)
+        #expect(Self.codeLines(body) == [
+            "guard trigger != monitor.handsFreeTrigger else { return }",
+            "if let trigger, trigger == monitor.trigger {",
+            "UserDefaults.standard.removeObject(forKey: Self.handsFreeTriggerKey)",
+            "log(\"hands-free key discarded: \\(trigger.label) is the trigger\")",
+            "return",
+            "}",
+            "let abandonsAGesture = monitor.isHoldingHandsFreeKey",
+            "monitor.handsFreeTrigger = trigger",
+            "if let trigger {",
+            "UserDefaults.standard.set(trigger.id, forKey: Self.handsFreeTriggerKey)",
+            "log(\"hands-free key is now \\(trigger.label)\")",
+            "} else {",
+            "UserDefaults.standard.removeObject(forKey: Self.handsFreeTriggerKey)",
+            "log(\"hands-free key removed\")",
+            "}",
+            "if abandonsAGesture {",
+            "cycle.keepOrphanRecording(\"the hands-free key changed while its own gesture was in flight\")",
+            "}",
+        ], "\(marker)\n\(body)")
+    }
+
     /// The failed pill the cycle asks for is the overlay's own state. When
     /// it shows, how long, and what ends it are `DictationCycle`'s, held by
     /// `transcriptionFailure`, `recorderDoesNotOpen`, `releaseWithoutAudio`,
