@@ -45,15 +45,29 @@ struct TranscriptionSessionTests {
         #expect(!session.isTranscribing)
     }
 
+    /// The session moved into `DictationCycle`, and its four guards are held
+    /// there by behavior (`DictationCycleTests`): a press while transcribing
+    /// only says to wait (`pressDuringTranscription`), a release during it
+    /// starts no second one (`releaseDuringTranscription`), and progress from
+    /// an older session reaches neither the pill nor the session running
+    /// (`staleProgressIsDropped`). What stays here is that the app keeps no
+    /// session of its own beside the cycle's, and asks the cycle wherever it
+    /// needs to know whether a transcription is running.
     @Test("the app guards recording, progress and completion with the session")
     func appUsesSession() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let source = try String(contentsOf: root.appendingPathComponent("Sources/NeverType/main.swift"),
                                 encoding: .utf8)
-        #expect(source.contains("isTranscribing: transcriptionSession.isTranscribing"))
-        #expect(source.contains("guard let session = transcriptionSession.begin()"))
-        #expect(source.contains("guard self.transcriptionSession.accepts(session) else { return }"))
-        #expect(source.contains("guard self.transcriptionSession.finish(session) else { return }"))
+        #expect(!source.contains("TranscriptionSession"),
+                "a second session in the app would answer \"transcribing\" on its own")
+        let reads = source.components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.hasPrefix("//") && $0.contains("isTranscribing") }
+        #expect(reads == [
+            "transcribing: cycle.isTranscribing, model: modelState) {",
+            "guard !recorder.isRecording, !cycle.isTranscribing else {",
+            "|| self.cycle.isTranscribing",
+        ], "the icon rule and the update check ask the cycle: \(reads)")
     }
 }

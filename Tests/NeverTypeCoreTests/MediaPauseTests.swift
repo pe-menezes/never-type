@@ -179,11 +179,20 @@ struct MediaPauseTests {
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let source = try String(contentsOf: root.appendingPathComponent("Sources/NeverType/main.swift"),
                                 encoding: .utf8)
-        // Start, release and `discardRecording`: the one function every
-        // cancel path already goes through.
+        // Start, release and every discard live in `DictationCycle` now, and
+        // `DictationCycleTests` holds them by behavior: the pause only after
+        // the recorder opens and only with the switch on
+        // (`mediaPausedAfterOpening`, `recorderDoesNotOpen`,
+        // `pressStartsRecording`), the resume on the release, on a cancel and
+        // on an orphan, with the switch off too (`releaseInOrder`, `cancel`,
+        // `mediaResumedWithItsLine`). Here, that the app answers each with
+        // the one `MediaPause` and nothing else, and calls neither elsewhere.
         #expect(source.components(separatedBy: "media.recordingStarted()").count - 1 == 1)
-        #expect(source.components(separatedBy: "resumeMedia()").count - 1 == 3,
-                "expected the definition plus release and discard")
+        #expect(source.components(separatedBy: "media.recordingEnded()").count - 1 == 1)
+        #expect(source.contains("    func pauseMedia() -> MediaPause.Start {\n        media.recordingStarted()\n    }\n"),
+                "the cycle's pause is the media pause, alone")
+        #expect(source.contains("    func resumeMedia() async -> MediaPause.End {\n        await media.recordingEnded()\n    }\n"),
+                "the cycle's resume is the media resume, alone")
         // The first value comes from what `startLog` saw before it truncated
         // the log. Read anywhere later, every launch looks like an old one.
         #expect(source.components(separatedBy: "MediaPause.firstValue(").count - 1 == 1)
