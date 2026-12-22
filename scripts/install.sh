@@ -4,6 +4,10 @@
 # Fixed path on purpose: together with the stable signing identity, it is what
 # makes the Accessibility permission survive. Moving the app afterwards breaks
 # the grant and macOS asks again.
+#
+# The order is the point: checks, compile, model, quit the running app, swap,
+# open. Everything that can fail on the network or on the compiler happens while
+# the installed app is still the old one and still running.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -47,6 +51,35 @@ info "Compiling (the first build takes a few minutes)"
 bash "$REPO_ROOT/scripts/build-app.sh" || fail "the build failed."
 [ -d "$SOURCE" ] || fail "could not find $SOURCE."
 
+# --- the model ----------------------------------------------------------------
+#
+# Before the running app is quit and before the installed one is touched: a
+# model that does not come leaves the person with the app they had, and not
+# with a new app that opens to "model not found".
+#
+# The check is the app's own (ModelStore in Transcriber.swift): magic in
+# hexadecimal and a 400 MB floor for a 547 MB file. A low floor would approve an
+# interrupted download: reproduced with 100 KB of the real model, whisper.cpp
+# accepts it as an "empty model" and the process dies on the first inference
+# (exit 134, see docs/pitfalls.md). No sha256 here, on purpose: an update never
+# touches a model the app accepts, so a model someone built with setup-bench.sh
+# or brought from elsewhere stays, and an update needs no network for it.
+GGML_MAGIC_HEX=6c6d6767
+MODEL_MIN_MB=400
+model="$MODEL_DIR/$MODEL"
+
+info "Checking the model"
+if [ -f "$model" ] && [ "$(head -c 4 "$model" | xxd -p)" = "$GGML_MAGIC_HEX" ] \
+    && [ "$(( $(stat -f%z "$model") / 1048576 ))" -ge "$MODEL_MIN_MB" ]; then
+  ok "model present ($(( $(stat -f%z "$model") / 1048576 )) MB)"
+else
+  bash "$REPO_ROOT/scripts/fetch-model.sh" || fail "the model did not come, so nothing was replaced:
+      the app that was installed, running or not, is as it was.
+      Once the model is in place, run again: bash scripts/install.sh"
+fi
+
+# --- the app ------------------------------------------------------------------
+
 info "Installing into $DEST"
 # `pkill`, not `osascript quit`.
 #
@@ -74,46 +107,6 @@ ok "installed and verified"
 # does not duplicate the app — the second instance yields to the first —, but
 # it confuses.
 [ -d "$SOURCE" ] && warn "the build/ copy is still in the repository; always use $DEST"
-
-# --- the model ----------------------------------------------------------------
-#
-# It does not ship in the app: it is 547 MB. How to get it depends on the
-# network — some corporate networks block Hugging Face, so the setup downloads
-# the checkpoint from OpenAI's CDN and converts it.
-
-info "Checking the model"
-# 400 MB for a 547 MB model — the same floor as ModelStore.minimumBytes in the
-# app, fetch-model.sh and verify-install.sh. A low floor would approve an
-# interrupted download: reproduced with 100 KB of the real model, whisper.cpp
-# accepts it as an "empty model" and the process dies on the first inference
-# (exit 134, see docs/pitfalls.md).
-MODEL_MIN_MB=400
-if [ -f "$MODEL_DIR/$MODEL" ] && [ "$(( $(stat -f%z "$MODEL_DIR/$MODEL") / 1048576 ))" -ge "$MODEL_MIN_MB" ]; then
-  ok "model present ($(( $(stat -f%z "$MODEL_DIR/$MODEL") / 1048576 )) MB)"
-elif [ -f "$REPO_ROOT/models/$MODEL" ]; then
-  bash "$REPO_ROOT/scripts/fetch-model.sh"
-else
-  warn "the model does not exist on this machine yet."
-  echo "     It is 547 MB and is built from OpenAI's checkpoint:"
-  echo
-  echo "       bash scripts/setup-bench.sh   # downloads and converts three models;"
-  echo "                                     # requires Homebrew and python3"
-  echo "       bash scripts/fetch-model.sh   # validates and installs it in the right place"
-  echo
-  echo "     Faster alternative: copy the model and its .sha256 receipt from a machine"
-  echo "     that ran setup-bench.sh into models/ and run the second step:"
-  echo
-  echo "       cp /wherever/it/came/from/$MODEL /wherever/it/came/from/$MODEL.sha256 models/"
-  echo "       bash scripts/fetch-model.sh"
-  echo
-  echo "     Do not copy straight into $MODEL_DIR/: that skips fetch-model.sh's"
-  echo "     checksum validation. Older models without receipts must be regenerated."
-  echo
-  fail "the app was installed but has no model yet, so it has not been opened.
-      Run bash scripts/setup-bench.sh && bash scripts/fetch-model.sh,
-      then rerun bash scripts/install.sh to open the app and grant permissions."
-
-fi
 
 # --- permissions --------------------------------------------------------------
 

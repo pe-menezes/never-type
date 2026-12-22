@@ -7,7 +7,9 @@ marcadas com **PARE E PEÇA** exigem interação da pessoa que instala.
 
 O NeverType é compilado na máquina de quem instala e usa um certificado local
 para manter a identidade do app entre atualizações. Ainda não há binário
-pré-compilado para distribuição.
+pré-compilado para distribuição. O que a máquina precisa ter são as Command Line
+Tools da Apple: um comando compila o app, baixa o modelo, instala e abre.
+Homebrew, Python e um `cmake` próprio não são necessários.
 
 ## Antes de começar
 
@@ -23,11 +25,11 @@ abaixo, com o texto a dizer.
 
 | Pode | Pare e pergunte |
 |---|---|
-| `brew install cmake` | Qualquer coisa com `security list-keychains` |
-| Disparar `xcode-select --install` e esperar | Apagar `~/Library/Keychains/nevertype-signing.keychain-db` |
-| Recompilar depois de falha de build | Escrever fora do repositório e de `~/Library/Application Support/NeverType/` |
-| Repetir um download interrompido | Instalar em `/Applications` sem permissão de escrita |
-| Apagar um modelo inválido e rebaixar | Desativar verificação para fazer um passo passar |
+| Disparar `xcode-select --install` e esperar | Qualquer coisa com `security list-keychains` |
+| Recompilar depois de falha de build | Apagar `~/Library/Keychains/nevertype-signing.keychain-db` |
+| Repetir um download interrompido | Escrever fora do repositório e de `~/Library/Application Support/NeverType/` |
+| Rodar `bash scripts/fetch-model.sh` para modelo ausente ou inválido | Instalar em `/Applications` sem permissão de escrita |
+| | Desativar verificação para fazer um passo passar |
 
 A linha do keychain não é excesso de zelo. `security list-keychains -s`
 **substitui a lista inteira**: errar ali tira o keychain de login da pessoa, e
@@ -75,76 +77,93 @@ swift --version   # 6.0.3 ou mais novo
 Abaixo de 6.0.3 elas precisam ser atualizadas, e isso é **PARE E PEÇA**. O build
 recusa antes, dizendo a versão que achou e de qual toolchain ela veio.
 
-### cmake
-
-```bash
-command -v cmake || brew install cmake
-```
-
-Só para compilar. Não é dependência de execução.
-
-## 2. Clonar e compilar
+## 2. Clonar
 
 ```bash
 git clone https://github.com/pe-menezes/never-type.git nevertype && cd nevertype
-bash scripts/build-app.sh
 ```
 
-`build-app.sh` clona o whisper.cpp num commit fixo, confere, compila estático e
-assina. **Leva alguns minutos na primeira vez**. É normal, não interrompa.
-
-## 3. O modelo
-
-São 547 MB e ele **não vem no app**. O `install.sh` interrompe a instalação antes de abrir o app se ele estiver faltando.
-
-```bash
-bash scripts/setup-bench.sh   # baixa três checkpoints do CDN da OpenAI e converte
-bash scripts/fetch-model.sh   # valida e promove para o lugar definitivo
-```
-
-`setup-bench.sh` é a bancada de modelos, não só o instalador: exige **Homebrew**
-(instala `whisper.cpp` por ele) e **python3** (cria um venv com torch em
-`.cache/`), e baixa, converte e quantiza **três** modelos (turbo, medium e
-small), não um. Demora; o tempo não foi medido. Se `brew` não existir, o script
-para: instalar o Homebrew é decisão da pessoa. **Pergunte**.
-
-### Se a rede bloquear o download
-
-Acontece em rede corporativa. O sintoma clássico não é erro de conexão: é um
-arquivo do tamanho errado, ou uma **página HTML de erro salva com nome de
-modelo**. Por isso a validação confere o magic em hexadecimal, não a extensão.
-
-Copiar de outra máquina que já tenha é um caminho válido, **mas o arquivo
-precisa entrar pelo repositório**, nunca direto no destino:
-
-```bash
-mkdir -p models
-cp /caminho/do/ggml-large-v3-turbo-q5_0.bin models/
-cp /caminho/do/ggml-large-v3-turbo-q5_0.bin.sha256 models/
-bash scripts/fetch-model.sh
-```
-
-Leve o arquivo `.bin` e o comprovante `.bin.sha256` gerado pelo setup. O
-`fetch-model.sh` confere o magic, o tamanho mínimo de 400 MB e o SHA-256 antes
-de instalar. O checksum local detecta arquivos alterados ou cópias incompletas;
-ele não autentica quem forneceu o modelo. Use uma origem em que você confia.
-Modelos antigos sem esse comprovante precisam ser reconstruídos com
-`setup-bench.sh`, que reaproveita os checkpoints `.pt` válidos em cache.
-
-## 4. Instalar e conceder permissões
-
-Com o modelo instalado, compile e abra o app:
+## 3. Instalar com um comando
 
 ```bash
 bash scripts/install.sh
 ```
 
-O script sempre executa o build, instala em `/Applications`, verifica a
-assinatura e abre o app. Ele recusa sistemas incompatíveis e falta de permissão
-de escrita em `/Applications`. Nesse caso, peça ajuda a um administrador ou
-combine a instalação em `~/Applications`. Os scripts `verify-install.sh` e
-`update.sh` usam `/Applications`; em outro caminho, a verificação exige conferir
-o app instalado e ditar uma frase.
+Nesta ordem, ele confere o Mac, compila, busca o modelo, encerra o NeverType que
+estiver rodando, instala em `/Applications`, verifica a assinatura e abre o app.
+**Leva alguns minutos na primeira vez**. É normal, não interrompa. Rodado de
+novo, não refaz trabalho pronto.
+
+- **Compilar.** O `build-app.sh` clona o whisper.cpp num commit fixo, confere,
+  compila estático e assina o app. Usa o `cmake` do `PATH`, se houver. Sem ele,
+  baixa o pacote oficial do `cmake` da Kitware (89 MB), fixado por SHA-256,
+  guarda em `.cache/` e extrai só para aquele build.
+- **O modelo.** Veja abaixo. Tudo o que pode falhar na rede acontece antes de
+  mexer no app instalado.
+
+Ele recusa sistemas incompatíveis e falta de permissão de escrita em
+`/Applications`. Nesse caso, peça ajuda a um administrador ou combine a
+instalação em `~/Applications`. Os scripts `verify-install.sh` e `update.sh`
+usam `/Applications`; em outro caminho, a verificação exige conferir o app
+instalado e ditar uma frase.
+
+### O modelo
+
+São 547 MB e ele **não vem no app**. O `install.sh` o busca com o
+`scripts/fetch-model.sh`, que usa, nesta ordem: o modelo já instalado, uma cópia
+em `models/` ou um download do Hugging Face. Cada um precisa ter o SHA-256
+fixado no script, e o download vai para um arquivo temporário que só substitui
+alguma coisa depois de conferido.
+
+Modelo já instalado que o app aceita (magic do ggml e pelo menos 400 MB) fica
+como está: o `install.sh` não baixa de novo nem compara checksum, então uma
+atualização nunca mexe nele.
+
+Se o modelo não vem, o `install.sh` para **antes** de encerrar o app que está
+rodando e antes de trocar o instalado, e diz que nada foi trocado. A mensagem
+do `fetch-model.sh` logo acima diz qual das duas coisas houve: o download não
+terminou (com o motivo do curl), ou veio outra coisa no lugar do modelo (com o
+tamanho).
+
+### Se a rede bloquear o download
+
+Acontece em rede corporativa, e o Hugging Face costuma estar na lista de
+bloqueio. O sintoma clássico não é erro de conexão: é uma **página HTML de erro
+salva com nome de modelo**, que o `fetch-model.sh` recusa pelo checksum, dizendo
+quantos bytes vieram. Há duas saídas:
+
+1. **Trazer o modelo de outro Mac.** Copie só o `.bin` para `models/` no
+   repositório, nunca direto no destino, e rode o instalador de novo:
+
+   ```bash
+   mkdir -p models
+   cp /caminho/do/ggml-large-v3-turbo-q5_0.bin models/
+   bash scripts/install.sh
+   ```
+
+   O `fetch-model.sh` só o instala se o SHA-256 for o fixado; arquivo com outros
+   bytes fica onde está, e o script segue para o download.
+2. **Construir do original da OpenAI**, cujo CDN raramente é bloqueado:
+
+   ```bash
+   bash scripts/setup-bench.sh
+   bash scripts/install.sh
+   ```
+
+   O `setup-bench.sh` é a bancada de modelos: exige **Homebrew** (instala o
+   `whisper.cpp` por ele) e **python3** (um venv com torch em `.cache/`), e
+   converte **três** modelos. Instalar o Homebrew é decisão da pessoa.
+   **Pergunte**. A conversão dá exatamente os bytes que o Hugging Face publica,
+   então o checksum fixado aceita.
+
+O download do `cmake` pode falhar sozinho: ele é uma release do GitHub, e o
+download de uma release vai para outro endereço do GitHub, diferente daquele de
+onde você clonou este repositório. A mensagem diz então para rodar de novo o
+mesmo comando ou pôr um `cmake` seu no `PATH`. A fonte do whisper.cpp vem do
+`github.com`, como este repositório, então uma rede que deixou você cloná-lo
+deixa passar também.
+
+## 4. Conceder permissões
 
 Se você abriu o app antes de instalar ou substituir o modelo, encerre-o pelo
 menu e abra novamente. O modelo é carregado apenas na inicialização. Executar
@@ -208,7 +227,9 @@ bash scripts/verify-install.sh
 ```
 
 Confere app instalado, assinatura, processo vivo e modelo válido por bytes. Sai
-com código diferente de zero e lista tudo que está errado de uma vez.
+com código diferente de zero e lista tudo que está errado de uma vez. Modelo
+ausente, que não é ggml ou cortado tem um conserto só, `bash scripts/fetch-model.sh`,
+que troca o arquivo ruim sozinho.
 
 Também lê a última linha `permissions:` que o app escreveu no `nevertype.log` e
 diz qual permissão falta e onde ligá-la. Essa parte é aviso, e nunca muda o
@@ -240,7 +261,8 @@ cd nevertype && bash scripts/update.sh
 Ele confere se há versão nova comparando três coisas: o commit **instalado**
 (carimbado no bundle), o commit **local** e o **remoto**. E se já estiver tudo
 igual não faz nada. Havendo diferença: traz, compila, instala e roda a
-verificação.
+verificação. Modelo que o app aceita fica como está, então a atualização não
+baixa modelo.
 
 **Ele para em seis casos. Em dois deles você também para:**
 

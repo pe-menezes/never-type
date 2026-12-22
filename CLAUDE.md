@@ -63,19 +63,38 @@ bash scripts/build-app.sh     # compiles the static whisper.cpp into vendor/
 fails with `could not build Objective-C module 'CWhisper'`, a message that does
 not say the cause. The script clones whisper.cpp at a pinned commit, checks it,
 compiles it and stores the result. It takes a few minutes the first time, ~1 s
-afterwards.
+afterwards. With no `cmake` on the `PATH` it downloads Kitware's package,
+pinned by SHA-256 in `scripts/pinned-cmake.sh`, into `.cache/`.
 
 After that:
 
 ```bash
 swift build && swift test     # swift-testing
-bash scripts/install.sh       # installs into /Applications
+bash scripts/install.sh       # the one install command: builds, gets the model,
+                              # installs into /Applications and opens the app
+python3 scripts/test-install-scripts.py   # the install scripts, against 127.0.0.1
+python3 scripts/test-install-audit.py     # the same, when a run is cut short, two
+                                          # runs go at once, a folder cannot be written
+                                          # in, or a path has spaces and accents
 bash scripts/bench.sh         # measures latency and quality per model
 ```
 
-Outside version control and rebuildable: `models/` (1.2 GB on disk: the three
-bench models; the app loads one, 547 MB), `vendor/` (static whisper.cpp),
-`fixtures/` (recordings), `bench-out/`, `.cache/`, `build/`.
+The install tests never run the real scripts: they run copies with the pinned
+address, SHA-256 and `/Applications` swapped, and stubs for `pgrep`, `pkill`,
+`open`, `codesign`, `security`, `defaults`, `ioreg` and `mktemp`, so they are
+safe on a Mac whose NeverType is in use. A script under test may name those only
+by their bare name, and may not change what the bare name finds: before it is
+copied, a script is refused if, outside a comment line, it has the full path of
+one of them anywhere (the one exception is the argument `-T /usr/bin/codesign`
+of `security import` in `build-app.sh`), assigns `PATH`, uses `command -p`,
+`env -i` or a login shell, or calls `killall`, `launchctl` or `osascript`.
+
+Outside version control and rebuildable: `models/` (empty for most people: it is
+where a model brought from another Mac goes, checked against the SHA-256 pinned
+in `fetch-model.sh`; with the bench, 1.2 GB of three models, the app loading one
+of 547 MB), `vendor/` (static whisper.cpp), `fixtures/` (recordings),
+`bench-out/`, `.cache/` (the whisper.cpp source and the `cmake` package),
+`build/`.
 
 **Never delete** `~/Library/Keychains/nevertype-signing.keychain-db`: deleting
 it revokes the Accessibility permission and the user has to grant it again.

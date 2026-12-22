@@ -193,7 +193,16 @@ o texto e que "Limpar histórico" some com `historico.json` e `last.wav`.
 `lastRecordingURL()`, `clearHistory()`, `log(_:)`) · `AudioRecorder.swift` ·
 `AudioRecorderTests.swift` (suíte "Ciclo do arquivo de gravação")
 
-### D5 · `install.sh` aceita como modelo qualquer arquivo com 400 MB ou mais — P
+### ✅ D5 · `install.sh` aceita como modelo qualquer arquivo com 400 MB ou mais · FECHADO em 22/12
+**Fechado em 2026-12-22, na frente da instalação em um comando.** O `install.sh`
+confere o modelo instalado como o app confere: magic em hexadecimal e piso de
+400 MB, e só então dá o modelo por presente. Ausente, de magic errado ou abaixo
+do piso, chama o `fetch-model.sh`, que exige o sha256 fixado, e tudo isso
+acontece antes de encerrar o app que roda e de trocar o instalado. Testes em
+`scripts/test-install-scripts.py` (`InstallTests`, com o caso do magic errado
+num arquivo esparso de 450 MB). Contexto em `.vibeflow/decisions.md`
+(2026-12-22). O texto abaixo é o registro de quando foi aberto.
+
 `install.sh:78-79` dá o modelo instalado por presente se o arquivo existe em
 `~/Library/Application Support/NeverType/models/` e tem pelo menos 400 MB — e só
 isso: não lê os quatro primeiros bytes. É o único dos cinco lugares que validam
@@ -868,6 +877,11 @@ oráculo de texto de `FocusHandbackTests` pode passar a cobrir o painel também.
 
 ## Decidido e fechado
 
+- **Instalar é um comando, com as Command Line Tools e mais nada.** O modelo
+  desce pronto do Hugging Face, fixado por revisão e sha256, e o `cmake` que
+  falta vem do pacote oficial da Kitware, fixado por sha256. Homebrew e Python
+  ficam só para a bancada e para a rede que bloqueia o Hugging Face. Contexto e
+  alternativas descartadas em `.vibeflow/decisions.md` (2026-12-22).
 - **Pausar a música enquanto dita começa ligado só em instalação nova.** Quem
   já usava antes do item continua com a música seguindo, até ligar no menu. O
   item alcança app com ícone no Dock tocando do próprio processo. Aba de

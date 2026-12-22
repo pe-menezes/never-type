@@ -15,14 +15,25 @@ verificação antes de destruir. Um script novo que não siga isso destoa na hor
 
 ## Where
 
-São nove scripts de shell. Oito são executáveis e seguem o esqueleto sem
+São dez scripts de shell. Oito são executáveis e seguem o esqueleto sem
 exceção: `scripts/setup-bench.sh`, `bench.sh`, `record-fixture.sh`,
 `build-app.sh`, `fetch-model.sh`, `install.sh`, `verify-install.sh` e
-`update.sh`. O nono, `model-artifacts.sh`, é biblioteca carregada por `source`
-em `fetch-model.sh` e `setup-bench.sh`: só define funções que devolvem código
-de saída, e o modo estrito e as funções de saída são de quem o carrega. Os
-três em Python (`count-swift-warnings.py`, `test-count-swift-warnings.py` e
-`test-model-artifacts.py`) ficam fora deste padrão.
+`update.sh`. Os outros dois são bibliotecas carregadas por `source`:
+`model-artifacts.sh`, em `setup-bench.sh`, e `pinned-cmake.sh`, em
+`build-app.sh` (desde 22/12/2026, porque `build-app.sh` mexe no keychain antes
+de chegar no `cmake` e não roda inteiro em teste; a biblioteca devolve o
+resultado em `CMAKE_BIN` e o motivo da falha em `CMAKE_ERROR`, e quem a carrega
+escreve a mensagem e limpa a pasta que passou). Elas só definem funções que
+devolvem código de saída, e o modo estrito e as funções de saída são de quem as
+carrega. Os
+cinco em Python (`count-swift-warnings.py`, `test-count-swift-warnings.py`,
+`test-model-artifacts.py`, `test-install-scripts.py` e `test-install-audit.py`)
+ficam fora deste padrão.
+
+Desde 22/12/2026 os scripts da instalação rodam sob `/bin/bash` 3.2 e o PATH do
+sistema (`/usr/bin:/bin:/usr/sbin:/sbin`), que é o que um Mac só com as Command
+Line Tools tem, e é assim que `test-install-scripts.py` e o `install.yml` os
+rodam. No 3.2, array vazio com `set -u` aborta em `"${a[@]}"`.
 
 ## The Pattern
 
@@ -82,7 +93,7 @@ pgrep -x NeverType >/dev/null && fail "o NeverType não encerrou. ..."
   correção na mensagem.
 - Espera por condição observável, com limite e falha explícita. Nunca `sleep` fixo.
 - Artefato baixado é conferido (checksum ou commit) antes de ser usado; se não
-  conferir, é removido.
+  conferir, é removido, e se não sai, o script para dizendo qual apagar.
 - Diretório de build é recriado do zero: reaproveitar meio-configurado faz o
   cmake falhar de forma obscura.
 - Nada de `osascript` para controlar app: exige autorização de Automação do TCC

@@ -61,9 +61,12 @@ floor for a 547 MB model approves a truncated download.
 And a written rule is not an applied rule: until 2026-08-29 this paragraph
 already existed and the floor was 50 MB in three of the five places that
 validate the model (`ModelStore.minimumBytes` in the app, `fetch-model.sh` and
-`setup-bench.sh`); only `install.sh` and `verify-install.sh` used 400. Today it is
+`setup-bench.sh`); only `install.sh` and `verify-install.sh` used 400. It became
 400 MB in all five, and on the bench the floor is per model (130 MB for the
-181 MB `small`). Cost of checking: one `grep` for the number.
+181 MB `small`). Since 2026-12-22 there are four: `fetch-model.sh` compares the
+SHA-256 pinned in it, which refuses a cut download at any size, and the floor
+of 400 MB stays in the app, `install.sh`, `verify-install.sh` and
+`setup-bench.sh`. Cost of checking: one `grep` for the number.
 
 ---
 

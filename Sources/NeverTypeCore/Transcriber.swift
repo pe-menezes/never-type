@@ -52,8 +52,8 @@ public enum ModelStore {
     /// 2026-08-29 the floor was 50 MB, justified by the smallest candidate on the
     /// bench (181 MB) — but the app only loads `fileName`, which is 547 MB, and
     /// 50 MB approved a download interrupted at any point above that. The same
-    /// 400 holds in `install.sh`, `verify-install.sh`, `fetch-model.sh` and, for
-    /// this model, in `setup-bench.sh`; changing it here requires changing it there.
+    /// 400 holds in `install.sh`, `verify-install.sh` and, for this model, `setup-bench.sh`;
+    /// `fetch-model.sh` checks the pinned sha256. Changing it here requires changing it there.
     public static let minimumBytes = 400 * 1024 * 1024
     /// 864 KB for the Silero v6.2 model bundled by the pinned whisper.cpp tree.
     public static let minimumVoiceActivityBytes = 800 * 1024

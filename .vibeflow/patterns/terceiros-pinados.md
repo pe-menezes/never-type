@@ -17,6 +17,11 @@ linhas de C++ que entram no binário.
 ## Where
 
 - `scripts/build-app.sh` — `WHISPER_COMMIT`, manifesto de `vendor/`
+- `scripts/pinned-cmake.sh`: `CMAKE_URL` e `CMAKE_SHA256`, o pacote oficial da
+  Kitware que entra quando não há `cmake` no PATH (desde 22/12/2026)
+- `scripts/fetch-model.sh`: `MODEL_URL` numa revisão do Hugging Face e
+  `MODEL_SHA256`: 547 MB que o processo que detém Acessibilidade carrega
+  (desde 22/12/2026)
 - `scripts/setup-bench.sh` — `CONVERTER_SHA256`, `OPENAI_WHISPER_COMMIT`
 
 ## The Pattern
@@ -73,7 +78,8 @@ fi
 - Artefato compilado localmente é reusado só contra manifesto de checksums; se
   não confere, reconstrói a partir da fonte verificada.
 - O que não confere é removido, não deixado no disco para a próxima execução
-  encontrar.
+  encontrar. Se não sai (pasta sem escrita), o script para e diz qual arquivo
+  apagar, sem usar o que está lá.
 - **O rigor acompanha o impacto.** Código que entra no binário com Acessibilidade
   merece pelo menos o mesmo cuidado que um script auxiliar.
 
