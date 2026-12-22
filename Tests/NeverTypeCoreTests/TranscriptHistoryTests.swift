@@ -272,6 +272,59 @@ struct TranscriptHistoryTests {
         #expect(TranscriptHistory(url: url).last?.text == "after clearing")
     }
 
+    // MARK: - Whether the text reached the disk
+
+    /// "Transcribe Again" takes the audio out of `pending/` on this answer:
+    /// a save that failed in silence left the text only in memory, and the
+    /// audio was gone with the next file of the queue.
+    @Test("a save that reaches the disk says so, and the file holds the text")
+    func saveReachesTheDisk() throws {
+        let url = tempURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let h = TranscriptHistory(url: url)
+
+        #expect(h.add("said"))
+        #expect(h.lastSaveReachedDisk)
+        #expect(TranscriptHistory(url: url).last?.text == "said")
+    }
+
+    @Test("a write that fails says the text did not reach the disk, and the text stays in memory")
+    func failedWriteIsReported() throws {
+        let url = tempURL()
+        let folder = url.deletingLastPathComponent()
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let h = TranscriptHistory(url: url)
+        h.add("before")
+        let onDisk = try Data(contentsOf: url)
+        // A folder that takes no new file: the atomic write cannot land, as
+        // on a full disk.
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+
+        #expect(h.add("after"), "the text is in the list")
+        #expect(!h.lastSaveReachedDisk)
+        #expect(h.entries.map(\.text) == ["after", "before"])
+        #expect(try Data(contentsOf: url) == onDisk, "the file on disk does not have it")
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+        h.add("once it can")
+        #expect(h.lastSaveReachedDisk, "the answer is the last save's, not a latch")
+    }
+
+    @Test("a blocked history says no text reaches the disk")
+    func blockedHistoryIsReported() throws {
+        let url = tempURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        _ = try writeGarbage("not json at all", at: url)
+        let refusing = UnreadableFile(move: { _, _ in throw CocoaError(.fileWriteNoPermission) })
+
+        let h = TranscriptHistory(url: url, unreadable: refusing)
+        #expect(h.add("lives in memory"))
+        #expect(!h.lastSaveReachedDisk)
+    }
+
     /// A removal that fails used to stay in silence, and the menu said the
     /// history was cleared. Now the files left are handed back, read again.
     @Test("clearing hands back what it could not delete")

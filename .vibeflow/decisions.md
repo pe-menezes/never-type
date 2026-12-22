@@ -21,7 +21,19 @@ começa, apagando a falha que fica e os avisos curtos; o ditado que começa a
 gravar, ou cujo gravador falha ao abrir, toma os três, e dali em diante o
 progresso e o fim da fila não mexem em nada. O arquivo em curso termina, e o
 resto espera outro clique. O áudio apagado no meio não volta como texto: a
-conferência é no disco, logo antes do histórico, e a fila para.
+conferência é no disco, logo antes do histórico, e a fila para. Acertos antes
+da auditoria: cada arquivo depois do primeiro entra de novo em "transcrevendo",
+com a borda no zero (`TranscriptionProgress` não volta entre dois zeros, e do
+segundo arquivo em diante ela ficava cheia). Um clique faz no máximo
+`TranscriptHistory.limit` (30) textos, contados pelos que entraram e não pelos
+arquivos tentados; o resto espera outro clique, com o motivo no resumo, e não é
+falha. O áudio só sai de `pending/` se o histórico com o texto chegou ao disco
+(`TranscriptHistory.lastSaveReachedDisk`, que `addToHistory` devolve); senão o
+texto fica no menu, o áudio fica, uma linha no log diz, e a fila segue sem
+falha na bolinha. Texto só de espaço conta como vazio na fila. Uma gravação
+cancelada (atalho com a tecla modificadora, ou Esc) não é ditado: com a fila
+ainda correndo, a bolinha volta para ela. Clicar também tira da tela a falha
+que fica, como o ditado que começa a gravar.
 **Context:** Fecha o "até virar texto" da decisão de 2026-12-21. O contexto do
 whisper faz uma transcrição por vez e `Transcriber` não tem como abortar, então
 o texto do ditado novo espera o arquivo em curso. Com uma sessão só para os
@@ -34,7 +46,8 @@ isso mexe no núcleo do whisper por um ganho de segundos). Bloquear a tecla
 durante a fila (a pessoa perderia a fala de agora para recuperar a de antes; o
 ditado vem primeiro). Teto de tentativas ou prazo (o áudio some em silêncio).
 Converter áudio de outro formato (não é trabalho do app; o arquivo fica e a
-linha diz o formato).
+linha diz o formato). Contar o limite de 30 por arquivo tentado (30 áudios que
+falham sempre na frente nunca deixariam a fila chegar nos outros).
 
 ### 2026-12-21: O áudio que não virou texto fica guardado, e "Clear History…" sobe para a raiz
 **Decision:** O nome do arquivo diz o estado do áudio, numa regra só do Core

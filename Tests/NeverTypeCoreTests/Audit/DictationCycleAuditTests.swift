@@ -79,7 +79,7 @@ struct DictationCycleAuditTests {
             return .success(("take of \(samples.count)", 100))
         }
         func applyReplacements(to text: String) -> String { text }
-        func addToHistory(_ text: String) { steps.append(.history(text)) }
+        func addToHistory(_ text: String) -> Bool { steps.append(.history(text)); return true }
         func insert(_ text: String) -> TextInjector.Outcome {
             steps.append(.insert(text))
             return .inserted

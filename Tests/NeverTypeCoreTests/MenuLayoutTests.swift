@@ -548,7 +548,7 @@ struct MenuLayoutTests {
             "func pillProgress(percent: Int) {",
             "func transcribe(_ samples: [Float], prompt: String?,",
             "func applyReplacements(to text: String) -> String {",
-            "func addToHistory(_ text: String) {",
+            "func addToHistory(_ text: String) -> Bool {",
             "func insert(_ text: String) -> TextInjector.Outcome {",
             "func waitBeforeSettling() async {",
             "func pendingAudioOldestFirst() -> [URL] {",
@@ -683,7 +683,7 @@ struct MenuLayoutTests {
             ]),
             ("func pillProgress(percent: Int) {", ["overlay.progress(percent: percent)"]),
             ("func applyReplacements(to text: String) -> String {", ["vocabulary.apply(to: text)"]),
-            ("func addToHistory(_ text: String) {", ["history.add(text)"]),
+            ("func addToHistory(_ text: String) -> Bool {", ["history.add(text) && history.lastSaveReachedDisk"]),
             ("func insert(_ text: String) -> TextInjector.Outcome {", ["TextInjector.insert(text)"]),
         ]
         for (marker, lines) in bindings {

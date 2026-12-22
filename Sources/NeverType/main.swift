@@ -1536,8 +1536,10 @@ extension AppDelegate: DictationSurroundings {
         vocabulary.apply(to: text)
     }
 
-    func addToHistory(_ text: String) {
-        history.add(text)
+    /// Whether the text is in the history on disk: an empty text, a failed
+    /// write and a blocked history all answer false.
+    func addToHistory(_ text: String) -> Bool {
+        history.add(text) && history.lastSaveReachedDisk
     }
 
     func insert(_ text: String) -> TextInjector.Outcome {

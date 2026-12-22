@@ -132,6 +132,12 @@ struct DictationCycleTests {
         /// On, the read of a file of the queue waits for `endLoad()`.
         var holdsLoad = false
         var heldLoad: CheckedContinuation<Void, Never>?
+        /// The pill's ring as the overlay keeps it: back to zero when the pill
+        /// enters "transcribing", forward with each progress. Counting the
+        /// calls let a ring stuck full from the second file on pass.
+        var ring = TranscriptionProgress()
+        /// What `addToHistory` answers: whether the history reached the disk.
+        var historyReachesDisk = true
 
         var microphoneAccess: MicrophoneAccess { calls.append(.readMicrophone); return microphone }
         var accessibilityGranted: Bool { calls.append(.readAccessibility); return accessibility }
@@ -193,10 +199,16 @@ struct DictationCycleTests {
 
         func showPill() { calls.append(.showPill) }
         func hidePill() { calls.append(.hidePill) }
-        func pillTranscribing() { calls.append(.pillTranscribing) }
+        func pillTranscribing() {
+            calls.append(.pillTranscribing)
+            ring.reset()
+        }
         func pillLatched() { calls.append(.pillLatched) }
         func pillFailed() { calls.append(.pillFailed) }
-        func pillProgress(percent: Int) { calls.append(.pillProgress(percent)) }
+        func pillProgress(percent: Int) {
+            calls.append(.pillProgress(percent))
+            ring.advance(percent: percent)
+        }
 
         func transcribe(_ samples: [Float], prompt: String?,
                         onProgress: @escaping @Sendable (Int) -> Void) async
@@ -216,7 +228,10 @@ struct DictationCycleTests {
             calls.append(.applyReplacements(text))
             return replacements(text)
         }
-        func addToHistory(_ text: String) { calls.append(.addToHistory(text)) }
+        func addToHistory(_ text: String) -> Bool {
+            calls.append(.addToHistory(text))
+            return historyReachesDisk
+        }
         func insert(_ text: String) -> TextInjector.Outcome {
             calls.append(.insert(text))
             return insertOutcome
@@ -1508,8 +1523,10 @@ extension DictationCycleTests {
     }
 
     /// One file read and handed to the model, with the vocabulary's prompt.
-    private func againRead(_ name: String, _ samples: [Float]) -> [Call] {
-        [.loadPending(name),
+    /// A file after the first enters "transcribing" again, so the ring starts
+    /// from zero; the first entered it with the click.
+    private func againRead(_ name: String, _ samples: [Float], next: Bool = false) -> [Call] {
+        (next ? [.pillTranscribing] : []) + [.loadPending(name),
          .log("transcribing again pending/\(name): \(samples.count) samples (\(String(format: "%.1f", Double(samples.count) / 16_000)) s)"),
          .readPrompt, .transcribe(samples, prompt: "NeverType, whisper")]
     }
@@ -1517,11 +1534,11 @@ extension DictationCycleTests {
     /// One file that became text: the replacements, the line, the check on
     /// disk, the history, and only then the passage to `last.wav`.
     private func againText(_ name: String, _ samples: [Float], said: String, corrected: String? = nil,
-                           ms: Int = 120) -> [Call] {
+                           ms: Int = 120, next: Bool = false) -> [Call] {
         let text = corrected ?? said
         let line = "transcribed again in \(ms) ms: \(said.count) chars"
             + (text != said ? ", \(text.count) after replacements" : "")
-        return againRead(name, samples) + [
+        return againRead(name, samples, next: next) + [
             .applyReplacements(said), .log(line), .pendingExists(name), .addToHistory(text), .promote(name),
         ]
     }
@@ -1560,9 +1577,9 @@ extension DictationCycleTests {
         expected += againText("20261221-211305-2.wav", samples["20261221-211305-2.wav"]!,
                               said: "first text", corrected: "first words")
         expected += againText("20261221-211309.wav", samples["20261221-211309.wav"]!,
-                              said: "second text", corrected: "second words")
+                              said: "second text", corrected: "second words", next: true)
         expected += againText("20261221-211305.wav", samples["20261221-211305.wav"]!,
-                              said: "third text", corrected: "third words")
+                              said: "third text", corrected: "third words", next: true)
         expected += [summary(text: 3), .hidePill, .settleIcon(transcribing: false)]
         #expect(app.calls == expected, "\(app.calls)")
         #expect(!app.calls.contains { if case .insert = $0 { return true }; return false }, "never pasted")
@@ -1614,7 +1631,7 @@ extension DictationCycleTests {
         var expected: [Call] = againStart(2)
         expected += againRead("20261221-211305.wav", samples["20261221-211305.wav"]!)
         expected += [.log("TRANSCRIPTION FAILED again for pending/20261221-211305.wav: whisper_full returned -6; it stays in pending/")]
-        expected += againText("20261221-211306.wav", samples["20261221-211306.wav"]!, said: "sample text")
+        expected += againText("20261221-211306.wav", samples["20261221-211306.wav"]!, said: "sample text", next: true)
         expected += [.pendingExists("20261221-211305.wav"), summary(text: 1, failed: 1), .draw(.blocked), .pillFailed]
         #expect(app.calls == expected, "\(app.calls)")
         #expect(pendingNames(kept) == ["20261221-211305.wav"])
@@ -1642,9 +1659,11 @@ extension DictationCycleTests {
 
         var expected: [Call] = againStart(3)
         expected += againText("20261221-211305.wav", samples["20261221-211305.wav"]!, said: "one", ms: 50)
-        expected += [.loadPending("20261221-211306.wav"),
-                     .log("transcribe again: pending/20261221-211306.wav could not be read (it is not a WAV file): it stays in pending/")]
-        expected += againText("20261221-211307.wav", samples["20261221-211307.wav"]!, said: "two", ms: 50)
+        // The line does not say the file stays: one deleted before the read
+        // fails here too, and the summary counts what stays.
+        expected += [.pillTranscribing, .loadPending("20261221-211306.wav"),
+                     .log("transcribe again: pending/20261221-211306.wav could not be read (it is not a WAV file)")]
+        expected += againText("20261221-211307.wav", samples["20261221-211307.wav"]!, said: "two", ms: 50, next: true)
         expected += [.pendingExists("20261221-211306.wav"), summary(text: 2, failed: 1), .draw(.blocked), .pillFailed]
         #expect(app.calls == expected, "\(app.calls)")
         #expect(pendingNames(kept) == ["20261221-211306.wav"])
@@ -1838,8 +1857,8 @@ extension DictationCycleTests {
         await untilTheQueueEnds(cycle)
         #expect(app.calls == [
             .applyReplacements("again"), .log("transcribed again in 70 ms: 5 chars"), .pendingExists(first),
-            .addToHistory("again"), .promote(first),
-            summary(text: 1, notTried: "; 1 not tried, because a dictation started: it waits for another click"),
+            .addToHistory("again"), .promote(first), .pendingExists("20261221-211306.wav"),
+            summary(text: 1, notTried: "; 1 not tried, because a dictation came first: it waits for another click"),
         ], "the end of the queue leaves the pill and the icon to the dictation: \(app.calls)")
         #expect(pendingNames(kept) == ["20261221-211306.wav"])
         #expect(try Data(contentsOf: kept.lastURL) == audio)
@@ -1869,8 +1888,9 @@ extension DictationCycleTests {
             .startRecording, .draw(.blocked), .pillFailed, .log("failed to start recording: the input device is gone"),
             .returned(false),
             .applyReplacements("sample text"), .log("transcribed again in 120 ms: 11 chars"), .pendingExists(first),
-            .addToHistory("sample text"), .promote(first),
-            summary(text: 1, notTried: "; 1 not tried, because a dictation started: it waits for another click"),
+            .addToHistory("sample text"), .promote(first), .pendingExists("20261221-211306.wav"),
+            // The recorder never opened: no dictation started, one came first.
+            summary(text: 1, notTried: "; 1 not tried, because a dictation came first: it waits for another click"),
         ], "\(app.calls)")
         #expect(cycle.showsFailure, "the queue's end erased the newer failure")
         #expect(pendingNames(kept) == ["20261221-211306.wav"])
@@ -1898,6 +1918,7 @@ extension DictationCycleTests {
         #expect(app.calls == [
             .applyReplacements("sample text"), .log("transcribed again in 120 ms: 11 chars"), .pendingExists(first),
             .log("pending/\(first) was deleted while it was transcribed again: its text was dropped, and the queue stops"),
+            .pendingExists("20261221-211306.wav"),
             summary(text: 0, notTried: "; 1 not tried, because an audio was deleted: it waits for another click"),
             .hidePill, .settleIcon(transcribing: false),
         ], "\(app.calls)")
@@ -1925,9 +1946,306 @@ extension DictationCycleTests {
         app.endLoad()
         await untilTheQueueEnds(cycle)
         #expect(app.calls == [
-            summary(text: 0, notTried: "; 2 not tried, because a dictation started: they wait for another click"),
+            .pendingExists(first), .pendingExists("20261221-211306.wav"),
+            summary(text: 0, notTried: "; 2 not tried, because a dictation came first: they wait for another click"),
         ], "\(app.calls)")
         #expect(pendingNames(kept) == [first, "20261221-211306.wav"])
         #expect(app.recording, "the dictation goes on")
+    }
+
+    // MARK: m6. Fixes before the audit of part 3b
+
+    /// P1: the ring only goes forward between two zeros, and the zero comes
+    /// when the pill enters "transcribing". The queue entered it once, at the
+    /// click, so from the second file on the ring stayed full.
+    @Test("each file of the queue starts the ring from zero: the second file's 30% shows as 30%")
+    @MainActor
+    func againRingPerFile() async throws {
+        let (cycle, app, kept, samples) = try makeAgain([
+            PendingFile(name: "20261221-211305.wav", frames: 1_600, seconds: 0),
+            PendingFile(name: "20261221-211306.wav", frames: 1_600, seconds: 1),
+        ])
+        defer { try? FileManager.default.removeItem(at: kept.folder) }
+        app.heldTranscriptions = [0, 1]
+        cycle.transcribeAgain()
+        await turns { app.heldContinuations[0] != nil }
+        app.progressReports[0](100)
+        await drain()
+        #expect(app.ring.fraction == 1)
+
+        app.answerTranscription(0)
+        await turns { app.heldContinuations[1] != nil }
+        app.progressReports[1](30)
+        await drain()
+        #expect(app.ring.fraction == 0.3, "the ring of the second file: \(app.ring.fraction)")
+        app.answerTranscription(1)
+        await untilTheQueueEnds(cycle)
+
+        let first = "20261221-211305.wav", second = "20261221-211306.wav"
+        var expected: [Call] = againStart(2) + againRead(first, samples[first]!) + [.pillProgress(100)]
+        expected += [.applyReplacements("sample text"), .log("transcribed again in 120 ms: 11 chars"),
+                     .pendingExists(first), .addToHistory("sample text"), .promote(first)]
+        expected += againRead(second, samples[second]!, next: true) + [.pillProgress(30)]
+        expected += [.applyReplacements("sample text"), .log("transcribed again in 120 ms: 11 chars"),
+                     .pendingExists(second), .addToHistory("sample text"), .promote(second),
+                     summary(text: 2), .hidePill, .settleIcon(transcribing: false)]
+        #expect(app.calls == expected, "\(app.calls)")
+    }
+
+    /// `count` files in `pending/`, a second apart, of a hundredth of a
+    /// second each, named by their second.
+    private func manyFiles(_ count: Int) -> [PendingFile] {
+        (0..<count).map {
+            PendingFile(name: String(format: "20261221-2113%02d.wav", $0), frames: 160, seconds: Double($0))
+        }
+    }
+
+    private static let limitReason = "because the history keeps \(TranscriptHistory.limit) texts and this click made that many"
+
+    /// P2: the history keeps 30. With 35 audios, the first 5 texts left the
+    /// history while their audio had become `last.wav` and been replaced.
+    @Test("the queue stops once this click's texts reach the history's limit, and the rest waits, with the reason")
+    @MainActor
+    func againStopsAtTheHistoryLimit() async throws {
+        let files = manyFiles(TranscriptHistory.limit + 2)
+        let (cycle, app, kept, samples) = try makeAgain(files)
+        defer { try? FileManager.default.removeItem(at: kept.folder) }
+
+        cycle.transcribeAgain()
+        await untilTheQueueEnds(cycle)
+
+        var expected = againStart(files.count)
+        for (index, file) in files.prefix(TranscriptHistory.limit).enumerated() {
+            expected += againText(file.name, samples[file.name]!, said: "sample text", next: index > 0)
+        }
+        let left = files.suffix(2).map(\.name)
+        expected += left.map { Call.pendingExists($0) }
+        expected += [summary(text: TranscriptHistory.limit,
+                             notTried: "; 2 not tried, \(Self.limitReason): they wait for another click"),
+                     .hidePill, .settleIcon(transcribing: false)]
+        #expect(app.calls == expected, "\(app.calls.suffix(12))")
+        #expect(pendingNames(kept) == left)
+        #expect(!cycle.showsFailure, "a limit is not a failure")
+    }
+
+    /// Counting files tried, 30 audios that always fail at the front would
+    /// never let the queue reach the others.
+    @Test("the limit counts texts that went in, not files tried: failures at the front do not use it up")
+    @MainActor
+    func againLimitCountsTexts() async throws {
+        let files = manyFiles(TranscriptHistory.limit + 3)
+        let (cycle, app, kept, samples) = try makeAgain(files)
+        defer { try? FileManager.default.removeItem(at: kept.folder) }
+        app.answers = [0: .failure(TranscriptionFailure(reason: "no")), 1: .failure(TranscriptionFailure(reason: "no"))]
+
+        cycle.transcribeAgain()
+        await untilTheQueueEnds(cycle)
+
+        var expected = againStart(files.count)
+        for (index, file) in files.prefix(2).enumerated() {
+            expected += againRead(file.name, samples[file.name]!, next: index > 0)
+            expected += [.log("TRANSCRIPTION FAILED again for pending/\(file.name): no; it stays in pending/")]
+        }
+        for file in files.dropFirst(2).prefix(TranscriptHistory.limit) {
+            expected += againText(file.name, samples[file.name]!, said: "sample text", next: true)
+        }
+        let failing = files.prefix(2).map(\.name)
+        let left = files.suffix(1).map(\.name)
+        expected += (failing + left).map { Call.pendingExists($0) }
+        expected += [summary(text: TranscriptHistory.limit, failed: 2,
+                             notTried: "; 1 not tried, \(Self.limitReason): it waits for another click"),
+                     .draw(.blocked), .pillFailed]
+        #expect(app.calls == expected, "\(app.calls.suffix(12))")
+        #expect(pendingNames(kept) == failing + left)
+    }
+
+    /// P3: `save()` stayed quiet when the write failed or the history was
+    /// blocked, the audio became `last.wav` and the next file replaced it: on
+    /// quitting, text and audio were both gone.
+    @Test("a history that did not reach the disk keeps the audio in pending/, with its line, and the queue goes on with no failure")
+    @MainActor
+    func againHistoryNotSaved() async throws {
+        let first = "20261221-211305.wav", second = "20261221-211306.wav"
+        let (cycle, app, kept, samples) = try makeAgain([
+            PendingFile(name: first, frames: 1_600, seconds: 0),
+            PendingFile(name: second, frames: 1_600, seconds: 1),
+        ])
+        defer { try? FileManager.default.removeItem(at: kept.folder) }
+        let audio = try Data(contentsOf: kept.pendingFolder.appendingPathComponent(first))
+        app.historyReachesDisk = false
+
+        cycle.transcribeAgain()
+        await untilTheQueueEnds(cycle)
+
+        func notSaved(_ name: String) -> Call {
+            .log("transcribe again: the history could not be saved to disk, so pending/\(name) stays in pending/; its text is in the menu")
+        }
+        var expected = againStart(2)
+        expected += againRead(first, samples[first]!) + [
+            .applyReplacements("sample text"), .log("transcribed again in 120 ms: 11 chars"),
+            .pendingExists(first), .addToHistory("sample text"), notSaved(first),
+        ]
+        expected += againRead(second, samples[second]!, next: true) + [
+            .applyReplacements("sample text"), .log("transcribed again in 120 ms: 11 chars"),
+            .pendingExists(second), .addToHistory("sample text"), notSaved(second),
+        ]
+        expected += [summary(text: 2), .hidePill, .settleIcon(transcribing: false)]
+        #expect(app.calls == expected, "\(app.calls)")
+        #expect(pendingNames(kept) == [first, second])
+        #expect(try Data(contentsOf: kept.pendingFolder.appendingPathComponent(first)) == audio)
+        #expect(!FileManager.default.fileExists(atPath: kept.lastURL.path))
+        #expect(!cycle.showsFailure, "one copy too many, never one too few, and no failure on the pill")
+    }
+
+    /// A replacement that deletes a word can leave only a space, and the
+    /// history keeps none of it.
+    @Test("a text of spaces only counts as empty in the queue: no history, and the audio becomes last.wav")
+    @MainActor
+    func againSpacesAreEmpty() async throws {
+        let name = "20261221-211305.wav"
+        let (cycle, app, kept, samples) = try makeAgain([PendingFile(name: name, frames: 4_000, seconds: 0)])
+        defer { try? FileManager.default.removeItem(at: kept.folder) }
+        app.answer = .success(("uh uh", 60))
+        app.replacements = { $0.replacingOccurrences(of: "uh uh", with: " ") }
+
+        cycle.transcribeAgain()
+        await untilTheQueueEnds(cycle)
+
+        #expect(app.calls == againStart(1) + againRead(name, samples[name]!) + [
+            .applyReplacements("uh uh"), .log("transcribed again in 60 ms: 5 chars, 1 after replacements"),
+            .pendingExists(name), .log("pending/\(name) came back empty: nothing for the history"), .promote(name),
+            summary(text: 0, empty: 1), .hidePill, .settleIcon(transcribing: false),
+        ], "\(app.calls)")
+        #expect(pendingNames(kept).isEmpty)
+        #expect(FileManager.default.fileExists(atPath: kept.lastURL.path))
+    }
+
+    @Test("a dictation ignores the history's answer: its text is pasted and its audio becomes last.wav")
+    @MainActor
+    func dictationIgnoresTheHistoryAnswer() async {
+        let (cycle, app) = make()
+        app.recording = true
+        app.historyReachesDisk = false
+        send(.released, to: cycle, app)
+        await turns { app.calls.contains(.keep(.complete, .last)) }
+        await drain()
+        #expect(app.calls == release(samples: app.samples, prompt: "NeverType, whisper", then: [
+            .applyReplacements("sample text"), .log("transcribed in 120 ms: 11 chars"),
+            .hidePill, .settleIcon(transcribing: false),
+            .addToHistory("sample text"), .insert("sample text"), .keep(.complete, .last),
+        ]), "\(app.calls)")
+    }
+
+    /// P4: the key can be a modifier, and a shortcut with it starts recording
+    /// and cancels when the other key arrives. The press took the pill from
+    /// the queue for good: it left the screen with the file still running.
+    @Test("a recording cancelled while the queue runs gives the pill back to it, in transcribing, and the queue goes on",
+          arguments: [false, true])
+    @MainActor
+    func againCancelGivesThePillBack(latched: Bool) async throws {
+        let first = "20261221-211305.wav", second = "20261221-211306.wav"
+        let (cycle, app, kept, samples) = try makeAgain([
+            PendingFile(name: first, frames: 1_600, seconds: 0),
+            PendingFile(name: second, frames: 1_600, seconds: 1),
+        ])
+        defer { try? FileManager.default.removeItem(at: kept.folder) }
+        app.heldTranscriptions = [0, 1]
+        cycle.transcribeAgain()
+        await turns { app.heldContinuations[0] != nil }
+        app.progressReports[0](40)
+        await drain()
+        #expect(send(.pressed, to: cycle, app))
+        if latched { send(.latched, to: cycle, app) }
+        app.calls = []
+
+        #expect(send(.cancelled, to: cycle, app))
+        await drain()
+        #expect(app.calls == [
+            .tone(.discarded), .cancelRecording, .pillTranscribing, .settleIcon(transcribing: false),
+            .log("cancelled: " + (latched ? "Esc pressed in hands-free" : "regular key pressed during the hold")),
+            .returned(true), .resumeMedia,
+        ], "\(app.calls)")
+        app.calls = []
+
+        app.progressReports[0](60)
+        await drain()
+        #expect(app.calls == [.pillProgress(60)], "the ring moves again: \(app.calls)")
+        #expect(app.ring.fraction == 0.6)
+        app.answerTranscription(0)
+        await turns { app.heldContinuations[1] != nil }
+        try #require(app.heldContinuations[1] != nil, "the second file never reached the model: \(app.calls)")
+        app.progressReports[1](30)
+        await drain()
+        #expect(app.ring.fraction == 0.3)
+        app.answerTranscription(1)
+        await untilTheQueueEnds(cycle)
+
+        var expected: [Call] = [.pillProgress(60), .applyReplacements("sample text"),
+                                .log("transcribed again in 120 ms: 11 chars"),
+                                .pendingExists(first), .addToHistory("sample text"), .promote(first)]
+        expected += againRead(second, samples[second]!, next: true) + [.pillProgress(30)]
+        expected += [.applyReplacements("sample text"), .log("transcribed again in 120 ms: 11 chars"),
+                     .pendingExists(second), .addToHistory("sample text"), .promote(second),
+                     summary(text: 2), .hidePill, .settleIcon(transcribing: false)]
+        #expect(app.calls == expected, "\(app.calls)")
+        #expect(pendingNames(kept).isEmpty, "the second file was transcribed")
+        #expect(!cycle.showsFailure)
+    }
+
+    /// The file running ended during the press, so the queue already stopped:
+    /// the rest waits for another click, as before, with no wait made for it.
+    @Test("a recording cancelled after the file running ended puts the pill to rest, and the rest waits for another click")
+    @MainActor
+    func againCancelAfterTheFileEnded() async throws {
+        let first = "20261221-211305.wav", second = "20261221-211306.wav"
+        let (cycle, app, kept, _) = try makeAgain([
+            PendingFile(name: first, frames: 1_600, seconds: 0),
+            PendingFile(name: second, frames: 1_600, seconds: 1),
+        ])
+        defer { try? FileManager.default.removeItem(at: kept.folder) }
+        app.heldTranscriptions = [0]
+        cycle.transcribeAgain()
+        await turns { app.heldContinuations[0] != nil }
+        #expect(send(.pressed, to: cycle, app))
+        app.answerTranscription(0)
+        await untilTheQueueEnds(cycle)
+        app.calls = []
+
+        #expect(send(.cancelled, to: cycle, app))
+        await drain()
+        #expect(app.calls == [
+            .tone(.discarded), .cancelRecording, .hidePill, .settleIcon(transcribing: false),
+            .log("cancelled: regular key pressed during the hold"),
+            .returned(true), .resumeMedia,
+        ], "\(app.calls)")
+        #expect(!cycle.transcribingAgain)
+        #expect(pendingNames(kept) == [second])
+    }
+
+    /// P5: with "Clear History…" in the middle, nothing was left waiting.
+    @Test("with every audio deleted in the middle, the summary says nothing waits")
+    @MainActor
+    func againAllDeletedInTheMiddle() async throws {
+        let first = "20261221-211305.wav", second = "20261221-211306.wav"
+        let (cycle, app, kept, _) = try makeAgain([
+            PendingFile(name: first, frames: 4_000, seconds: 0),
+            PendingFile(name: second, frames: 4_000, seconds: 1),
+        ])
+        defer { try? FileManager.default.removeItem(at: kept.folder) }
+        app.heldTranscriptions = [0]
+        cycle.transcribeAgain()
+        await turns { app.heldContinuations[0] != nil }
+        app.calls = []
+
+        try FileManager.default.removeItem(at: kept.pendingFolder.appendingPathComponent(first))
+        try FileManager.default.removeItem(at: kept.pendingFolder.appendingPathComponent(second))
+        app.answerTranscription(0)
+        await untilTheQueueEnds(cycle)
+        #expect(app.calls == [
+            .applyReplacements("sample text"), .log("transcribed again in 120 ms: 11 chars"), .pendingExists(first),
+            .log("pending/\(first) was deleted while it was transcribed again: its text was dropped, and the queue stops"),
+            .pendingExists(second), summary(text: 0),
+            .hidePill, .settleIcon(transcribing: false),
+        ], "\(app.calls)")
     }
 }

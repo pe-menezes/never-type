@@ -41,6 +41,12 @@ public final class TranscriptHistory {
     /// False while an unreadable file could not be set aside: saving would
     /// overwrite the only copy, so the list lives in memory until a restart.
     private var canSave = true
+    /// Whether the last save reached the disk. False when the write failed
+    /// (a full disk) or when saving is blocked (`canSave`): the list in memory
+    /// has the text either way, and until 2026-12-22 nobody could tell. Read
+    /// by "Transcribe Again", whose audio leaves `pending/` only once its text
+    /// is on disk.
+    public private(set) var lastSaveReachedDisk = false
 
     public init(url: URL, unreadable: UnreadableFile = UnreadableFile()) {
         self.url = url
@@ -102,12 +108,16 @@ public final class TranscriptHistory {
     }
 
     private func save() {
-        guard canSave else { return }
+        lastSaveReachedDisk = canSave && write()
+    }
+
+    /// Whether the list reached the disk.
+    private func write() -> Bool {
         try? FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        guard let data = try? JSONEncoder().encode(entries) else { return }
+        guard let data = try? JSONEncoder().encode(entries) else { return false }
         // Atomic: a write interrupted midway would leave a truncated JSON, and
         // the whole history would be discarded on the next launch.
-        try? data.write(to: url, options: .atomic)
+        return (try? data.write(to: url, options: .atomic)) != nil
     }
 }

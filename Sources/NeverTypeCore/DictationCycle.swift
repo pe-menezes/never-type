@@ -84,7 +84,9 @@ public protocol DictationSurroundings: AnyObject {
                     onProgress: @escaping @Sendable (Int) -> Void) async
         -> Result<(text: String, ms: Int), TranscriptionFailure>
     func applyReplacements(to text: String) -> String
-    func addToHistory(_ text: String)
+    /// Puts the text in the history, and answers whether the history with it
+    /// reached the disk (`TranscriptHistory.lastSaveReachedDisk`).
+    func addToHistory(_ text: String) -> Bool
     func insert(_ text: String) -> TextInjector.Outcome
     /// How long a short warning stays before it goes back to rest: a failure
     /// on the icon and the pill, or a refusal from the menu on the icon only.
@@ -478,12 +480,25 @@ public final class DictationCycle {
 
     /// Throws the running recording away: the tone, the pill and the icon all
     /// go back to rest, and the audio is not transcribed.
+    ///
+    /// A cancelled press is not a dictation. The key can be a modifier (Right
+    /// ⌘ by default), and a shortcut with it starts recording and cancels when
+    /// the other key arrives: the press took the pill from the queue for good,
+    /// it left the screen with the file still running, and the rest waited for
+    /// a click with nothing dictated. With the queue still running, the pill
+    /// goes back to it, in "transcribing". A file that ended during the press
+    /// already stopped the queue, and the rest waits, as before.
     private func discardRecording(reason: String) {
         latched = false
         surroundings.playDiscardTone()
         surroundings.cancelRecording()
         resumeMedia()
-        surroundings.hidePill()
+        if retrySession.isTranscribing {
+            retryOwnsDisplay = true
+            surroundings.pillTranscribing()
+        } else {
+            surroundings.hidePill()
+        }
         surroundings.settleIconAtRest()
         surroundings.writeLog("cancelled: \(reason)")
     }
@@ -492,6 +507,7 @@ public final class DictationCycle {
     private enum AgainStop {
         case dictation
         case deleted
+        case historyFull
     }
 
     /// The queue of "Transcribe Again", one file at a time. A dictation that
@@ -510,7 +526,21 @@ public final class DictationCycle {
                 stop = .dictation
                 break
             }
+            // The history keeps `limit` texts: past that, the first texts of
+            // this click would leave it while their audio had already become
+            // `last.wav` and been replaced by the next. Counted in texts that
+            // went in, not files tried, or audio that always fails at the
+            // front would keep the queue from ever reaching the rest.
+            guard became < TranscriptHistory.limit else {
+                stop = .historyFull
+                break
+            }
             tried += 1
+            // The ring only goes forward between two zeros, and the zero comes
+            // when the pill enters "transcribing": entered once, at the click,
+            // it stayed full from the second file on. The first file entered
+            // it with the click.
+            if tried > 1 { surroundings.pillTranscribing() }
             retryFile += 1
             let file = retryFile
             let name = "pending/" + url.lastPathComponent
@@ -519,7 +549,9 @@ public final class DictationCycle {
             case .failure(let failure):
                 // Finding L4 of part 3: a header cut by a power loss reaches
                 // `pending/` with no audio. It stays, the person deletes it.
-                surroundings.writeLog("transcribe again: \(name) could not be read (\(failure.reason)): it stays in pending/")
+                // The line does not say so: a file deleted before the read
+                // fails here too, and the summary counts what stays.
+                surroundings.writeLog("transcribe again: \(name) could not be read (\(failure.reason))")
                 failed.append(url)
                 continue files
             case .success(let read):
@@ -559,7 +591,9 @@ public final class DictationCycle {
                     stop = .deleted
                     break files
                 }
-                if corrected.isEmpty {
+                // Spaces only are empty here, because the history keeps none
+                // of them: a replacement that deletes a word can leave a space.
+                if corrected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     // Empty becomes `last.wav` too, as a dictation's does, or
                     // the line would stay in the menu for good. From a second
                     // on it is the dictation's two-second failure.
@@ -567,10 +601,19 @@ public final class DictationCycle {
                     empty += 1
                     if Double(samples.count) >= AudioSpec.sampleRate { emptyOfASecond = true }
                 } else {
-                    surroundings.addToHistory(corrected)
                     became += 1
+                    // Only once the history with the text is on disk (part
+                    // 3's order). A write that failed, or a blocked history,
+                    // left the text in memory alone, and the next file
+                    // replaced its audio in `last.wav`: on quitting, both were
+                    // gone. The text stays in the menu, the audio in
+                    // `pending/`: one copy too many, never one too few, as a
+                    // `promote` that fails.
+                    guard surroundings.addToHistory(corrected) else {
+                        surroundings.writeLog("transcribe again: the history could not be saved to disk, so \(name) stays in pending/; its text is in the menu")
+                        continue files
+                    }
                 }
-                // Only after the text is in the history (part 3's order).
                 if let line = surroundings.promotePendingAudio(url) { surroundings.writeLog(line) }
             }
         }
@@ -579,10 +622,20 @@ public final class DictationCycle {
         // it, and a failure with nothing behind it would stay for nothing.
         let stays = failed.filter { surroundings.pendingAudioExists($0) }
         var summary = "transcribe again: \(became) became text, \(empty) came back empty, \(stays.count) failed and stay in pending/"
-        let notTried = queue.count - tried
-        if let stop, notTried > 0 {
-            let why = stop == .dictation ? "a dictation started" : "an audio was deleted"
-            summary += "; \(notTried) not tried, because \(why): \(notTried == 1 ? "it waits" : "they wait") for another click"
+        if let stop {
+            // Only what is still on disk waits: with "Clear History…" in the
+            // middle, nothing was left, and the line said otherwise.
+            let waiting = queue.dropFirst(tried).filter { surroundings.pendingAudioExists($0) }.count
+            if waiting > 0 {
+                let why: String
+                switch stop {
+                // Not "started": a recorder that never opened stops it too.
+                case .dictation: why = "a dictation came first"
+                case .deleted: why = "an audio was deleted"
+                case .historyFull: why = "the history keeps \(TranscriptHistory.limit) texts and this click made that many"
+                }
+                summary += "; \(waiting) not tried, because \(why): \(waiting == 1 ? "it waits" : "they wait") for another click"
+            }
         }
         surroundings.writeLog(summary)
         guard retryOwnsDisplay else { return }
@@ -693,7 +746,9 @@ public final class DictationCycle {
             }
             return
         }
-        surroundings.addToHistory(text)
+        // The answer is the queue's: this text is pasted too, and the
+        // dictation's audio follows part 3's rule.
+        _ = surroundings.addToHistory(text)
 
         guard destination == .cursor else {
             keepAudio(file, as: .last)

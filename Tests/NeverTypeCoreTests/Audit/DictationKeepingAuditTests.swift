@@ -105,7 +105,7 @@ struct DictationKeepingAuditTests {
             return answer
         }
         func applyReplacements(to text: String) -> String { text }
-        func addToHistory(_ text: String) { activity += 1; history.append(text) }
+        func addToHistory(_ text: String) -> Bool { activity += 1; history.append(text); return true }
         func insert(_ text: String) -> TextInjector.Outcome {
             activity += 1
             inserts.append(text)
