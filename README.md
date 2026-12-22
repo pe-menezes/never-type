@@ -110,7 +110,7 @@ documents the checks and their limits.
 - NeverType transcribes Portuguese and English and picks one per dictation
   from the audio, with no setting. The first dictation after you switch
   language takes about twice as long, because it is decoded again in the new
-  one. A very short dictation, up to 1.5 s of speech, follows the language of
+  one. A very short dictation, under 1.5 s of speech, follows the language of
   the one before it when the audio cannot tell, so it never moves NeverType to
   English. A dictation that mixes both is decoded in one of them, and any other
   language comes out as Portuguese or English. English was measured with

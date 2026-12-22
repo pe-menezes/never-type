@@ -110,7 +110,7 @@ documenta as verificações e seus limites.
 - O NeverType transcreve português e inglês e escolhe um dos dois a cada
   ditado, pelo áudio, sem ajuste. O primeiro ditado depois de trocar de idioma
   leva perto do dobro do tempo, porque é decodificado de novo no idioma novo.
-  Um ditado muito curto, de até 1,5 s de fala, segue o idioma do anterior
+  Um ditado muito curto, com menos de 1,5 s de fala, segue o idioma do anterior
   quando o áudio não basta para saber, e por isso nunca passa o NeverType para o
   inglês. Um ditado que mistura os dois é decodificado num só, e qualquer outro idioma
   sai como português ou inglês. O inglês foi medido com vozes sintéticas do
