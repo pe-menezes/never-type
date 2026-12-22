@@ -89,7 +89,8 @@ mkdir -p "$DEST_DIR" 2>/dev/null || fail "$cannot_write"
 partial="$(mktemp "$DEST_DIR/.model.XXXXXX" 2>/dev/null)" || fail "$cannot_write"
 original_partial=""
 work=""
-trap 'rm -f "$partial" "$original_partial"; [ -z "$work" ] || rm -rf "$work"' EXIT
+# Each name only once it is set: an empty one would reach rm as a path.
+trap 'rm -f "$partial"; [ -z "$original_partial" ] || rm -f "$original_partial"; [ -z "$work" ] || rm -rf "$work"' EXIT
 
 if [ -f "$SOURCE" ]; then
   if has_pinned_bytes "$SOURCE"; then
@@ -205,11 +206,15 @@ rm -f "$cache_probe"
 # The original goes into .cache/ and the model into the destination folder,
 # and the two can be on different volumes. The converter itself takes about
 # 630 MB of memory and no disk (measured 2026-12-22).
+# The volume is df's too, which follows a link: stat -f%d answers for the
+# link's own volume, and would count a .cache/ linked to an external disk on
+# the internal one.
 free_kb() { df -Pk "$1" | awk 'NR == 2 { print $4 }'; }
+volume_of() { df -Pk "$1" | awk 'NR == 2 { print $1 }'; }
 need_dest=$(( MODEL_BYTES / 1024 + 1 ))
 need_cache=0
 [ -n "$original" ] || need_cache=$(( ORIGINAL_BYTES / 1024 + 1 ))
-if [ "$(stat -f%d "$CACHE")" = "$(stat -f%d "$DEST_DIR")" ]; then
+if [ "$(volume_of "$CACHE")" = "$(volume_of "$DEST_DIR")" ]; then
   need_dest=$(( need_dest + need_cache ))
   need_cache=0
 fi
@@ -226,11 +231,13 @@ for check in "$DEST_DIR:$need_dest" "$CACHE:$need_cache"; do
 done
 
 # A dylib from the static library, which ctypes can open: 0.5 s with the
-# Command Line Tools (measured 2026-12-22).
+# Command Line Tools (measured 2026-12-22). The path goes by -Xlinker, which
+# passes it whole: -Wl, splits at commas, and a clone in "projects, old" makes
+# the linker look for a library named "projects".
 work="$(mktemp -d "${TMPDIR:-/tmp}/nevertype-convert.XXXXXX")"
 library="$work/libggml-base.dylib"
 if ! xcrun clang++ -dynamiclib -mmacosx-version-min=14.0 \
-    -Wl,-force_load,"$VENDOR_GGML_BASE" -o "$library" >"$work/link.log" 2>&1; then
+    -Xlinker -force_load -Xlinker "$VENDOR_GGML_BASE" -o "$library" >"$work/link.log" 2>&1; then
   cat "$work/link.log" >&2
   fail "could not make a library of vendor/whisper/lib/libggml-base.a (the error above).
       $ways_out"
@@ -274,8 +281,13 @@ fi
 
 # About 25 s and 630 MB of memory for this model (measured 2026-12-22). A
 # failure here keeps a checked original for the next run.
+#
+# The Command Line Tools' Python, by its path, and with -I, which leaves out
+# PYTHONPATH, the user's site-packages and the folder of the script: the python3
+# first on the PATH can be a pyenv shim with no version set, which would fail
+# only after the 1.6 GB.
 info "Building the model from the original"
-if ! python3 "$REPO_ROOT/scripts/convert-checkpoint.py" "$original" \
+if ! /usr/bin/python3 -I "$REPO_ROOT/scripts/convert-checkpoint.py" "$original" \
     "$assets_repo/whisper/assets" "$library" q5_0 "$partial"; then
   fail "could not build the model from the original (the error above). The model
       that was installed, if any, is as it was.

@@ -77,6 +77,9 @@ python3 scripts/test-install-scripts.py   # the install scripts, against 127.0.0
 python3 scripts/test-install-audit.py     # the same, when a run is cut short, two
                                           # runs go at once, a folder cannot be written
                                           # in, or a path has spaces and accents
+python3 scripts/test-blocked-network-audit.py   # the build from OpenAI's original: how
+                                          # Hugging Face fails, space, interruptions,
+                                          # paths and the converter's Python
 python3 scripts/test-convert-checkpoint.py   # the model converter, on a small checkpoint
 bash scripts/bench.sh         # measures latency and quality per model
 ```

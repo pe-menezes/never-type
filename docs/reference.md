@@ -590,7 +590,8 @@ against a pinned SHA-256, and only when neither the installed model nor the
 copy in `models/` has those bytes. When Hugging Face does not serve it, it
 curls OpenAI's original checkpoint (1.6 GB, pinned by SHA-256, its address on
 OpenAI's CDN) unless one that checks out is already in `~/.cache/whisper/`, and
-fetches two files of `openai/whisper` at a pinned commit through `git`, 7 MB.
+fetches `openai/whisper` at a pinned commit through `git`, 7 MB, for two small
+files in it.
 `build-app.sh` clones whisper.cpp at its
 pinned commit and, when there is no `cmake` on the `PATH`, curls Kitware's
 official `cmake` package, pinned by SHA-256 and kept in `.cache/`; both happen

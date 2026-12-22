@@ -87,10 +87,16 @@ class ModelArtifactsTests(unittest.TestCase):
         text = script.read_text()
         pinned_sha = re.search(r'^MODEL_SHA256="([0-9a-f]{64})"$', text, re.MULTILINE).group(1)
         pinned_url = re.search(r'^MODEL_URL="(https://[^"]+)"$', text, re.MULTILINE).group(1)
-        text = text.replace(pinned_sha, hashlib.sha256(good).hexdigest())
-        text = text.replace(pinned_url, 'http://127.0.0.1:%d/model' % port)
-        self.assertNotIn(pinned_sha, text)
-        self.assertNotIn(pinned_url, text)
+        # OpenAI's original as well: this run never gets that far, and an edit
+        # that moved its download earlier would pull 1.6 GB from the real CDN.
+        original_url = re.search(r'^ORIGINAL_URL="(https://[^"]+)"$', text, re.MULTILINE).group(1)
+        for old, new in ((pinned_sha, hashlib.sha256(good).hexdigest()),
+                         (pinned_url, 'http://127.0.0.1:%d/model' % port),
+                         (original_url, 'http://127.0.0.1:%d/original' % port)):
+            self.assertEqual(text.count(old), 1, old)
+            text = text.replace(old, new)
+        remote = re.findall(r'https?://(?!127\.0\.0\.1[:/])[^\s"]*', text)
+        self.assertEqual(remote, [], 'the copy would download from the internet')
         script.write_text(text)
         destination = Path(self.env['HOME']) / 'Library/Application Support/NeverType/models' / name
         destination.parent.mkdir(parents=True)
@@ -117,7 +123,8 @@ class ModelArtifactsTests(unittest.TestCase):
         libggml-base.dylib, a whisper-cli that reports Metal, and a local
         server with one small checkpoint under the three models' addresses.
         Only the system folders and the stubs are on the PATH, so neither
-        whisper-quantize nor a Python package can answer."""
+        whisper-quantize nor a Python package can answer, and the python3 of
+        the PATH is one that does not run."""
         import functools
         import http.server
         import importlib.util
@@ -192,6 +199,9 @@ class ModelArtifactsTests(unittest.TestCase):
                 '  *) echo "brew $* was not expected" >&2; exit 1 ;;',
                 'esac']),
             'whisper-cli': 'echo "whisper_backend_init_gpu: using MTL0 backend" >&2',
+            # First on the PATH and broken, like a pyenv shim with no version
+            # set: the converter runs under the Command Line Tools' Python.
+            'python3': 'echo "pyenv: python3: command not found" >&2; exit 127',
         }
         for name, body in stubs.items():
             path = bins / name

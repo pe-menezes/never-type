@@ -101,6 +101,9 @@ jobs:
       - name: Test the install scripts when a run is cut short
         run: python3 scripts/test-install-audit.py
 
+      - name: Test the model build from the original when Hugging Face is out of reach
+        run: python3 scripts/test-blocked-network-audit.py
+
       - name: Bootstrap whisper.cpp and build the app
         run: |
           set -o pipefail

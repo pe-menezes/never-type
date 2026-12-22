@@ -34,6 +34,7 @@ MODEL_NAME = base.MODEL_NAME
 WAIT_CEILING = 30
 SLOW_GIVE_UP = '--speed-limit 1 --speed-time 60'
 FAST_GIVE_UP = '--speed-limit 1 --speed-time 2'
+CONVERTER_PYTHON = '/usr/bin/python3'
 INTERRUPTIONS = {
     'ctrl-c': signal.SIGINT,
     'terminal closed': signal.SIGHUP,
@@ -108,11 +109,21 @@ class BlockedCase(FetchHelpers):
         self.server = ProbeServer()
         self.addCleanup(self.server.close)
 
-    def copy_probe(self, url, give_up_fast=False, **kwargs):
+    def copy_probe(self, url, give_up_fast=False, interpreter=None, **kwargs):
         target = self.copy_blocked(url, **kwargs)
         if give_up_fast:
             self.assertEqual(base.swap(target, SLOW_GIVE_UP, FAST_GIVE_UP), 2)
+        if interpreter is not None:
+            # The converter runs under the Command Line Tools' Python by its
+            # full path, so a stand-in for it goes into the copy, not the PATH.
+            self.assertEqual(base.swap(target, CONVERTER_PYTHON, str(interpreter)), 1)
         return target
+
+    def interpreter(self, body):
+        """A stand-in for the converter's Python, outside the PATH."""
+        path = self.root / 'interpreter/python3'
+        base.write_executable(path, body)
+        return path
 
     def previous(self, content=b'previous installation'):
         if self.dest.exists():
@@ -247,6 +258,43 @@ class SpaceTests(BlockedCase):
                     self.assertIn('not enough space', base.last_error(out))
                 self.assertEqual(self.original_hits(), [])
 
+    def test_a_cache_linked_to_another_volume_is_counted_on_that_volume(self):
+        """.cache/ as a link into a folder that df puts on another volume: the
+        original's 1.6 GB is counted there, and only the model's 548 MB where
+        the model goes."""
+        self.prepare_original()
+        other = self.root / 'other-volume'
+        cases = {
+            # name: (KB free where the model goes, KB free on the other volume, built)
+            'room on the other volume': (1024 * 1024, 2 * 1024 * 1024, True),
+            'no room on the other volume': (10 * 1024 * 1024, 1024 * 1024, False),
+        }
+        for name, (model_kb, other_kb, built) in cases.items():
+            with self.subTest(name=name):
+                previous = self.previous()
+                cache = self.repo / '.cache'
+                if cache.is_symlink():
+                    cache.unlink()
+                shutil.rmtree(cache, ignore_errors=True)
+                shutil.rmtree(other, ignore_errors=True)
+                (other / 'cache').mkdir(parents=True)
+                cache.symlink_to(other / 'cache')
+                self.df_available(model_kb)
+                (self.state / 'df-other').write_text('%s\n%d\n' % (other, other_kb))
+                self.server.hits.clear()
+                self.copy_probe(base.refused_url())
+                code, out = self.run_blocked()
+                self.assertTrue(cache.is_symlink(), 'the link went')
+                if built:
+                    self.assert_built_and_clean(code, out)
+                    self.assertEqual(self.original_hits(), [self.ORIGINAL_ROUTE])
+                else:
+                    self.assert_failed_cleanly(code, out, previous)
+                    tail = base.last_error(out)
+                    self.assertIn('not enough space', tail)
+                    self.assertIn('volume of %s' % cache, tail)
+                    self.assertEqual(self.original_hits(), [])
+
 
 class InterruptionTests(BlockedCase):
     def test_an_interrupted_original_download_leaves_nothing_and_the_next_run_builds(self):
@@ -278,16 +326,15 @@ class InterruptionTests(BlockedCase):
         self.prepare_original()
         # Stands in for the converter: it starts the output and then takes its
         # time, so the run is caught mid-conversion.
-        stub = self.stubs / 'python3'
+        stub = self.interpreter('for last; do :; done\n'
+                                'printf "half a model" > "$last"\n'
+                                'exec /bin/sleep %d' % WAIT_CEILING)
         for name, sig in INTERRUPTIONS.items():
             with self.subTest(interruption=name):
                 previous = self.previous()
                 shutil.rmtree(self.repo / '.cache', ignore_errors=True)
                 self.server.hits.clear()
-                base.write_executable(stub, 'for last; do :; done\n'
-                                            'printf "half a model" > "$last"\n'
-                                            'exec /bin/sleep %d' % WAIT_CEILING)
-                self.copy_probe(base.refused_url())
+                self.copy_probe(base.refused_url(), interpreter=stub)
                 proc = self.spawn()
                 self.wait_for_bytes(self.model_dir, '.model.', proc)
                 os.killpg(proc.pid, sig)
@@ -300,7 +347,7 @@ class InterruptionTests(BlockedCase):
                 self.assertEqual(set(self.leftovers(self.repo / '.cache')) - {'whisper-repo'},
                                  {'large-v3-turbo.pt'}, out)
                 self.assertEqual(kept.read_bytes(), self.original)
-                stub.unlink()
+                self.copy_probe(base.refused_url())
                 code, out = self.finish(self.spawn())
                 self.assert_built_and_clean(code, out)
                 self.assertEqual(self.original_hits(), [self.ORIGINAL_ROUTE], 'downloaded twice')
@@ -379,56 +426,67 @@ class PathAndPythonTests(BlockedCase):
         code, out = self.run_blocked()
         self.assert_built_and_clean(code, out)
 
-    def test_a_comma_in_the_clone_path_builds_or_fails_cleanly(self):
-        """`-Wl,` splits its argument at commas. Whatever happens, the run
-        either builds the model or fails with the way out and leaves nothing."""
+    def test_a_comma_in_the_clone_path_builds_the_model(self):
+        """`-Wl,` splits its argument at commas, so the library goes to the
+        linker by `-Xlinker`, which passes it whole."""
         self.move_to('projects, old', 'home, old')
         self.prepare_original()
         self.copy_probe(base.refused_url())
         code, out = self.run_blocked()
-        if code == 0:
-            self.assert_built_and_clean(code, out)
-        else:
-            self.assert_failed_cleanly(code, out, None)
-            self.assertEqual(self.original_hits(), [], 'the original came down before the failure')
+        self.assert_built_and_clean(code, out)
+        self.assertEqual(self.original_hits(), [self.ORIGINAL_ROUTE])
 
     def test_the_converter_is_the_standard_library_whatever_sits_where_the_person_runs(self):
-        """A pickle.py and a zipfile.py in the folder the person runs from, and
-        PYTHONOPTIMIZE set: the model is still built with the pinned bytes and
-        neither file runs."""
+        """A pickle.py, a zipfile.py and a struct.py in the folder the person
+        runs from and in a folder on PYTHONPATH, and PYTHONOPTIMIZE set: the
+        model is still built with the pinned bytes and no such file runs."""
         self.prepare_original()
         marker = self.root / 'shadow-ran'
-        for module in ('pickle', 'zipfile', 'struct'):
-            (self.repo / (module + '.py')).write_text(
-                'open(%r, "w").write("%s")\nraise SystemExit(3)\n' % (str(marker), module))
+        shadows = self.root / 'on-pythonpath'
+        shadows.mkdir()
+        for folder in (self.repo, shadows):
+            for module in ('pickle', 'zipfile', 'struct'):
+                (folder / (module + '.py')).write_text(
+                    'open(%r, "w").write("%s")\nraise SystemExit(3)\n' % (str(marker), module))
         self.env['PYTHONOPTIMIZE'] = '2'
+        self.env['PYTHONPATH'] = str(shadows)
         self.copy_probe(base.refused_url())
         self.check_stubs()
         result = subprocess.run([BASH, 'scripts/fetch-model.sh'], env=self.env, cwd=str(self.repo),
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         out = base.re.sub(r'\x1b\[[0-9;]*m', '', result.stdout)
-        self.assertFalse(marker.exists(), 'a module from the working folder ran: ' + out)
+        self.assertFalse(marker.exists(), 'a module from the working folder or PYTHONPATH ran: ' + out)
         self.assertEqual(result.returncode, 0, out)
         self.assertEqual(hashlib.sha256(self.dest.read_bytes()).hexdigest(), self.built_sha)
         for module in ('pickle', 'zipfile', 'struct'):
             (self.repo / (module + '.py')).unlink()
         self.assertEqual(self.leftovers(self.model_dir), [MODEL_NAME])
 
-    def test_a_python3_that_does_not_run_keeps_the_checked_original_and_the_next_run_needs_no_download(self):
-        """A python3 on the PATH that answers like a pyenv shim with no version
-        set. fetch-model.sh runs the python3 of the PATH, and only after the
-        1.6 GB: the run fails, the original stays checked in .cache/, and once
-        python3 runs the next run builds without downloading again."""
+    def test_a_python3_on_the_path_that_does_not_run_changes_nothing(self):
+        """A python3 first on the PATH that answers like a pyenv shim with no
+        version set: the converter runs under the Command Line Tools' Python,
+        and the model comes out."""
+        self.prepare_original()
+        base.write_executable(self.stubs / 'python3',
+                              'echo "pyenv: python3: command not found" >&2\nexit 127')
+        self.copy_probe(base.refused_url())
+        code, out = self.run_blocked()
+        self.assert_built_and_clean(code, out)
+        self.assertNotIn('pyenv', out)
+
+    def test_a_conversion_that_fails_keeps_the_checked_original_and_the_next_run_needs_no_download(self):
+        """The converter's Python fails after the 1.6 GB: the run fails, the
+        original stays checked in .cache/, and the next run, with a Python that
+        runs, builds without downloading again."""
         self.prepare_original()
         previous = self.previous()
-        stub = self.stubs / 'python3'
-        base.write_executable(stub, 'echo "pyenv: python3: command not found" >&2\nexit 127')
-        self.copy_probe(base.refused_url())
+        broken = self.interpreter('echo "python3: cannot run" >&2\nexit 127')
+        self.copy_probe(base.refused_url(), interpreter=broken)
         code, out = self.run_blocked()
         self.assert_failed_cleanly(code, out, previous, kept_original=True)
         self.assertIn('could not build the model', base.last_error(out))
         self.assertEqual(self.original_hits(), [self.ORIGINAL_ROUTE])
-        stub.unlink()
+        self.copy_probe(base.refused_url())
         code, out = self.run_blocked()
         self.assert_built_and_clean(code, out)
         self.assertEqual(self.original_hits(), [self.ORIGINAL_ROUTE], 'downloaded twice')

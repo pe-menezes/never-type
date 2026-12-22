@@ -31,7 +31,9 @@
 # cmake, whisper-cli or whisper-quantize answer there. So they cover the model
 # download from Hugging Face, or the build from OpenAI's original, and the cmake
 # download from Kitware (scripts/pinned-cmake.sh), all checked by sha256 against
-# what the scripts pin.
+# what the scripts pin. The first two go red when the model was built from the
+# original instead, so a pinned Hugging Face address that stops serving does not
+# pass as a slower green.
 #
 # The installation broke from 2026-09-12 to 2026-09-21 because a Homebrew
 # rename moved a path, nothing in this repository changed, and a contributor
@@ -359,6 +361,21 @@ jobs:
           cd "$APP_REPO"
           export PATH="$SYSTEM_PATH"
           bash scripts/install.sh
+
+      # fetch-model.sh goes on to OpenAI's original by itself when Hugging Face
+      # does not deliver, so these two jobs would stay green with the pinned
+      # address broken, and every install would download 1.6 GB. The sign is
+      # the one the blocked-network job reads the other way: only the build
+      # from the original fetches openai/whisper into .cache/whisper-repo.
+      - name: Prove the model came from the address pinned in fetch-model.sh
+        if: matrix.scenario != 'blocked-network'
+        run: |
+          cd "$APP_REPO"
+          if [ -e .cache/whisper-repo ]; then
+            echo "::error::the model was built from OpenAI's original: the address pinned in scripts/fetch-model.sh (MODEL_URL) did not deliver it"
+            exit 1
+          fi
+          echo "the model came from the pinned address, with no build from the original"
 
       # install.sh is green with a cmake from anywhere, and the step that
       # proves a clean Mac says there was none: the package in .cache/ is what

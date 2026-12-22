@@ -359,6 +359,12 @@ exec /usr/bin/mktemp "$@"''')
         target = self.copy('fetch-model.sh')
         self.assertEqual(swap(target, PINNED_MODEL_URL, url), 1)
         self.assertEqual(swap(target, PINNED_MODEL_SHA256, FIXTURE_SHA256), 1)
+        # The original too, though these copies stop before the fourth step: an
+        # edit that moved its download earlier would pull 1.6 GB from OpenAI's
+        # CDN on the machine running the tests.
+        self.assertEqual(swap(target, FetchModelTests.PINNED_ORIGINAL_URL, refused_url()), 1)
+        remote = re.findall(r'https?://(?!127\.0\.0\.1[:/])[^\s"]*', target.read_text())
+        self.assertEqual(remote, [], 'the copy would download from the internet')
         return target
 
     def copy_with_applications(self, name):
@@ -532,9 +538,20 @@ class FetchModelTests(ScriptCase):
             (self.repo / 'vendor/whisper/MANIFEST').write_text(
                 '%s  ./libggml-base.a\n%s  ./libwhisper.a\n' % (digest, '0' * 64))
         self.df_available(10 * 1024 * 1024)
+        # One volume, unless STUB_STATE/df-other names a folder (first line)
+        # and its free space (second): a path that leads into it, through a
+        # link too, as the real df follows one, is on a volume of its own.
         write_executable(self.stubs / 'df', '''
 printf "%s\\n" "df $*" >> "$STUB_LOG"
 echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+for last; do :; done
+where="$(cd "$last" 2>/dev/null && pwd -P)"
+if [ -f "$STUB_STATE/df-other" ]; then
+  { IFS= read -r other; IFS= read -r other_kb; } < "$STUB_STATE/df-other"
+  case "$where/" in
+    "$other"/*) echo "/dev/disk8 999999999 1 $other_kb 1% /Volumes/Other"; exit 0 ;;
+  esac
+fi
 echo "/dev/disk9 999999999 1 $(cat "$STUB_STATE/df-available") 1% /"''')
         origin = self.root / 'openai-whisper'
         self.assets_origin = origin

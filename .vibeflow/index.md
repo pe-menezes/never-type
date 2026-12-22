@@ -111,6 +111,7 @@ patterns:
 | `scripts/install.sh` | O comando único: decide a pasta, compila, busca o modelo, encerra o app, troca no lugar decidido, abre e conduz as permissões |
 | `scripts/test-install-scripts.py` | Os scripts de instalação contra um servidor em 127.0.0.1, em cópias com os valores fixados e `/Applications` trocados, HOME temporário e um repositório local como remoto do `update.sh` |
 | `scripts/test-install-audit.py` | Os mesmos scripts quando a rodada não segue o caminho simples: interrompida, duas ao mesmo tempo, pasta sem escrita, primeira instalação, caminho com espaço e acento, atualização |
+| `scripts/test-blocked-network-audit.py` | O quarto passo do `fetch-model.sh`, a montagem pelo original: cada jeito de o Hugging Face não entregar, espaço (com `.cache/` em outro volume), interrupção no download e na conversão, duas rodadas, caminhos com espaço, acento e vírgula, e o Python do conversor |
 | `docs/model-choice.md` | Qual modelo foi escolhido, com os números |
 | `docs/pitfalls.md` | O que quebrou, e o custo medido de cada erro |
 

@@ -161,11 +161,12 @@ fi
 # --- conversion tooling -------------------------------------------------------
 #
 # Only looked for when there is a model to build. The converter is the
-# project's, with the standard library of python3; the quantization is ggml's,
-# from the libggml-base.dylib that Homebrew installs with whisper.cpp. Until
-# 2026-12-22 this took a virtual environment with about 300 MB of Python
-# packages from PyPI, an export of the system certificates for a TLS-inspecting
-# proxy, a downloaded copy of whisper.cpp's converter and whisper-quantize.
+# project's, with the standard library of the Command Line Tools' Python; the
+# quantization is ggml's, from the libggml-base.dylib that Homebrew installs
+# with whisper.cpp. Until 2026-12-22 this took a virtual environment with about
+# 300 MB of Python packages from PyPI, an export of the system certificates for
+# a TLS-inspecting proxy, a downloaded copy of whisper.cpp's converter and
+# whisper-quantize.
 
 mkdir -p "$BUILD_DIR"
 WHISPER_REPO="$BUILD_DIR/whisper-repo"
@@ -213,7 +214,10 @@ for entry in "${pending[@]}"; do
   out_partial="$(mktemp "$MODELS_DIR/.${ggml_name}.XXXXXX")"
   trap 'rm -f "$SMOKE_LOG" "${out_partial:-}"' EXIT
   info "  converting to $quant"
-  python3 "$REPO_ROOT/scripts/convert-checkpoint.py" "$pt_file" "$WHISPER_REPO/whisper/assets" \
+  # The Command Line Tools' Python, with -I: the python3 first on the PATH can
+  # be a pyenv shim that does not run, and PYTHONPATH could shadow a module of
+  # the standard library.
+  /usr/bin/python3 -I "$REPO_ROOT/scripts/convert-checkpoint.py" "$pt_file" "$WHISPER_REPO/whisper/assets" \
       "$GGML_BASE" "$quant" "$out_partial" \
     || fail "conversion of $pt_name failed."
   is_valid_ggml "$out_partial" "$min_mb" \

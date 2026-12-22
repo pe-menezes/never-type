@@ -9,8 +9,10 @@ a lista curta em "Decidido e fechado"; aqui fica o contexto de cada uma.
 1.617.941.637 bytes, sha256 `aff26ae4…`, que é também o caminho no CDN),
 convertido no Mac por `scripts/convert-checkpoint.py`, só com a biblioteca
 padrão do `/usr/bin/python3` das Command Line Tools e a `libggml-base.a` de
-`vendor/` ligada numa `.dylib` na hora (`xcrun clang++ -dynamiclib
--Wl,-force_load`). O resultado só vale com o sha256 fixado do modelo, o mesmo
+`vendor/` ligada numa `.dylib` na hora (`xcrun clang++ -dynamiclib -Xlinker
+-force_load`, que não corta o caminho na vírgula como o `-Wl,`). O conversor
+roda por `/usr/bin/python3 -I`, então o `python3` do PATH e o `PYTHONPATH` não
+entram. O resultado só vale com o sha256 fixado do modelo, o mesmo
 do arquivo do Hugging Face, e passa pela mesma troca de nome das outras
 origens. O passo entra quando o Hugging Face não atende (sem conexão, erro
 HTTP, certificado) ou manda outra coisa, com uma linha que diz o motivo, o que
@@ -26,7 +28,8 @@ tentativa se algo falha depois dele. A bancada usa o mesmo conversor com a
 exportação do certificado do sistema, o download do conversor oficial e o
 `whisper-quantize`. A única saída manual que resta é trazer o `.bin` de outro
 Mac para `models/`. O `install.yml` ganhou um terceiro cenário, no macos-26,
-com o `huggingface.co` apontado para 127.0.0.1 no `/etc/hosts`.
+com o `huggingface.co` apontado para 127.0.0.1 no `/etc/hosts`, e os dois
+cenários antigos ficam vermelhos se o modelo saiu do original.
 **Context:** Rede de empresa costuma bloquear o Hugging Face, e até aqui a
 instalação parava ali e mandava instalar Homebrew e Python e converter três
 modelos, ou trazer o arquivo de outro Mac. O conversor oficial do whisper.cpp

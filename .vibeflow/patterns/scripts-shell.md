@@ -34,12 +34,14 @@ devolve 1 com `APP_ERROR` quando o app instalado não pode ser trocado por este
 usuário; decidir não toca o disco, e quem cria `~/Applications` é o
 `install.sh`). Elas só definem funções que devolvem código de saída, e o modo
 estrito e as funções de saída são de quem as carrega. Os
-sete em Python (`count-swift-warnings.py`, `convert-checkpoint.py`,
+oito em Python (`count-swift-warnings.py`, `convert-checkpoint.py`,
 `test-count-swift-warnings.py`, `test-convert-checkpoint.py`,
-`test-model-artifacts.py`, `test-install-scripts.py` e `test-install-audit.py`)
-ficam fora deste padrão.
+`test-model-artifacts.py`, `test-install-scripts.py`, `test-install-audit.py` e
+`test-blocked-network-audit.py`) ficam fora deste padrão.
 O `convert-checkpoint.py` roda no `/usr/bin/python3` 3.9 das Command Line
-Tools, só com a biblioteca padrão: nenhum script do projeto instala pacote de
+Tools, chamado por esse caminho e com `-I` no `fetch-model.sh` e no
+`setup-bench.sh` (o `python3` do PATH e o `PYTHONPATH` não entram), só com a
+biblioteca padrão: nenhum script do projeto instala pacote de
 Python, e toda suposição sobre o arquivo é erro com mensagem, nunca `assert`,
 que o `python3 -O` apaga.
 

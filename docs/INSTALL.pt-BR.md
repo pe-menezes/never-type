@@ -168,14 +168,15 @@ erro nenhum junto; essa página o `fetch-model.sh` recusa pelo checksum.
 **O instalador resolve sozinho.** Em qualquer desses casos o `fetch-model.sh`
 diz em uma linha por que o Hugging Face não entregou o modelo e o monta no Mac a
 partir do original da OpenAI, cujo CDN raramente é bloqueado. Isso baixa
-**1,6 GB** (o checkpoint original) em vez de 547 MB, mais 7 MB de dois arquivos
-do repositório `openai/whisper` num commit fixado, e a conversão leva cerca de
-meio minuto. Não precisa de nada além das Command Line Tools: a conversão é o
-`scripts/convert-checkpoint.py`, com o Python que vem com elas e a biblioteca
-ggml que o `install.sh` acabou de compilar. O resultado precisa ter o mesmo
-SHA-256 fixado do arquivo que o Hugging Face publica, e tem. O original é
-apagado depois que o modelo está no lugar; um que já esteja em
-`~/.cache/whisper/` e confira é usado e fica onde está.
+**1,6 GB** (o checkpoint original) em vez de 547 MB, mais 7 MB do repositório
+`openai/whisper` num commit fixado, buscado por causa de dois arquivos pequenos
+dele, e a conversão leva cerca de meio minuto. Não precisa de nada além das
+Command Line Tools: a conversão é o `scripts/convert-checkpoint.py`, com o
+Python que vem com elas e a biblioteca ggml que o `install.sh` acabou de
+compilar. O resultado precisa ter o mesmo SHA-256 fixado do arquivo que o
+Hugging Face publica, e tem. O original é apagado depois que o modelo está no
+lugar; um que já esteja em `~/.cache/whisper/` e confira é usado e fica onde
+está.
 
 Se o download **começou** e a conexão caiu, a rede não bloqueia o Hugging Face,
 e o script para sem baixar o 1,6 GB: rode o instalador de novo. Se cair de novo
@@ -334,6 +335,13 @@ Depois de atualizar, o teste continua sendo o mesmo: **ditar uma frase.**
 
 A versão instalada também aparece no menu da bandeja, em "Version:", com o Option
 segurado na hora de abrir o menu.
+
+**Instalou antes de 22/12/2026?** Aquela instalação deixou perto de 5 GB que o
+app não usa: `models/` (1,2 GB) e `.cache/venv` (700 MB) no clone, e
+`~/.cache/whisper` (3,4 GB). O app carrega só o que está em
+`~/Library/Application Support/NeverType/models`. Podem sair, menos para quem
+usa a bancada (`models/` e `~/.cache/whisper`) ou o pacote `whisper` da OpenAI,
+dono daquela última pasta. Apagar é decisão da pessoa: pergunte.
 
 ## Como usar
 
