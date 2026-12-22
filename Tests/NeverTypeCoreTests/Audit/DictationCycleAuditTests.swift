@@ -85,6 +85,14 @@ struct DictationCycleAuditTests {
             return .inserted
         }
         func waitBeforeSettling() async { steps.append(.wait) }
+        // Members added in part 3b, only so this fake compiles: the audit
+        // never clicks "Transcribe Again".
+        func pendingAudioOldestFirst() -> [URL] { [] }
+        func loadPendingAudio(_ url: URL) async -> Result<[Float], TranscriptionFailure> {
+            .failure(TranscriptionFailure(reason: "not in this audit"))
+        }
+        func pendingAudioExists(_ url: URL) -> Bool { false }
+        func promotePendingAudio(_ url: URL) -> String? { nil }
     }
 
     private func turns(until condition: () -> Bool) async {

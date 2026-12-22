@@ -81,8 +81,9 @@ the inside. Build, model setup and update scripts download source code,
 dependencies and model files when you run them.
 
 NeverType stores the last 30 transcriptions, the last dictation's audio, the
-audio of each dictation whose transcription failed (kept until it becomes text
-or you delete it), your vocabulary and a diagnostic log in
+audio of each dictation whose transcription failed (kept until **Transcribe
+Again**, in the menu, turns it into text, or you delete it), your vocabulary
+and a diagnostic log in
 `~/Library/Application Support/NeverType/`, without app-level encryption. The
 log records transcription timing and size, not the text. **Clear History…**, at
 the root of the menu, asks first and then deletes the stored transcriptions and

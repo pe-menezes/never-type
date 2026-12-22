@@ -24,6 +24,9 @@ struct MenuLayoutTests {
                             option: Bool = false,
                             history: Int = 0,
                             kept: Bool = false,
+                            pending: Int = 0,
+                            dictating: Bool = false,
+                            again: Bool = false,
                             trigger: String = "Right ⌘",
                             handsFree: Bool = true,
                             handsFreeKey: String? = nil,
@@ -37,6 +40,9 @@ struct MenuLayoutTests {
                               showsDiagnostics: option,
                               historyCount: history,
                               keptFiles: kept,
+                              pendingAudio: pending,
+                              dictating: dictating,
+                              transcribingAgain: again,
                               triggerLabel: trigger,
                               handsFreeEnabled: handsFree,
                               handsFreeKeyLabel: handsFreeKey,
@@ -545,11 +551,15 @@ struct MenuLayoutTests {
             "func addToHistory(_ text: String) {",
             "func insert(_ text: String) -> TextInjector.Outcome {",
             "func waitBeforeSettling() async {",
+            "func pendingAudioOldestFirst() -> [URL] {",
+            "func loadPendingAudio(_ url: URL) async -> Result<[Float], TranscriptionFailure> {",
+            "func pendingAudioExists(_ url: URL) -> Bool {",
+            "func promotePendingAudio(_ url: URL) -> String? {",
         ], "the members the cycle is given:\n\(members)")
         // Every line of the extension is a member, a body held below, or a
         // closing brace: nothing between two members.
-        #expect(Self.codeLines(surroundings).count == 40 * 3 + 2,
-                "40 members of one line each, the transcription's on three:\n\(surroundings)")
+        #expect(Self.codeLines(surroundings).count == 44 * 3 + 2,
+                "44 members of one line each, the transcription's on three:\n\(surroundings)")
     }
 
     /// The model state is recorded in one place, the end of the load held
@@ -885,6 +895,9 @@ struct MenuLayoutTests {
             "historyCount: history.entries.count,",
             "keptFiles: keptAudio.holdsAudio(includingRecording: !(recorder.isRecording || cycle.isTranscribing))",
             "|| !history.setAsideCopies.isEmpty,",
+            "pendingAudio: keptAudio.pendingAudio().count,",
+            "dictating: recorder.isRecording || cycle.isTranscribing,",
+            "transcribingAgain: cycle.transcribingAgain,",
             "triggerLabel: monitor.trigger.label,",
             "handsFreeEnabled: monitor.handsFreeEnabled,",
             "handsFreeKeyLabel: monitor.handsFreeTrigger?.label,",
@@ -954,6 +967,11 @@ struct MenuLayoutTests {
             "item.state = enabled ? .on : .off",
             "item.toolTip = \"Pauses the app that is playing when you start recording and plays it again when you stop. A browser tab keeps playing.\"",
             "return item",
+            "case .transcribeAgain(let count, let enabled):",
+            "let title = MenuLayout.transcribeAgainTitle(count: count)",
+            "return enabled ? action(title, #selector(transcribeAgain)) : disabled(title)",
+            "case .transcribingAgain:",
+            "return disabled(\"Transcribing Again…\")",
             "case .copyLastTranscription:",
             "let item = action(\"Copy Last Transcription\", #selector(copyLastTranscript))",
             "if let lastTranscript { item.toolTip = preview(of: lastTranscript) }",
@@ -1703,5 +1721,102 @@ struct MenuLayoutTests {
         #expect(code.filter { $0.contains("AudioRecorder(") } == [
             "private lazy var recorder = AudioRecorder(destination: keptAudio.recordingURL,",
         ])
+    }
+
+    // MARK: - Transcribe Again (never-type-nucleo part 3b)
+
+    @Test("with audio in pending/ the line sits above Copy Last Transcription, with the count",
+          arguments: [
+            (0, [MenuLayout.Row.separator, .transcribeAgain(count: 2, enabled: true), .clearHistory]),
+            (1, [MenuLayout.Row.separator, .transcribeAgain(count: 2, enabled: true), .copyLastTranscription, .clearHistory]),
+            (3, [MenuLayout.Row.separator, .transcribeAgain(count: 2, enabled: true), .copyLastTranscription,
+                 .history(count: 3), .clearHistory]),
+          ])
+    func transcribeAgainRow(history: Int, block: [MenuLayout.Row]) {
+        let rows = MenuLayout.rows(for: conditions(history: history, kept: true, pending: 2))
+        #expect(rows == [
+            .hotkey(trigger: "Right ⌘"),
+            .handsFree(enabled: true),
+            .vocabulary,
+            .pillAlwaysVisible(enabled: true),
+            .pauseMedia(enabled: true),
+        ] + block + [
+            .separator,
+            .startAtLogin(enabled: false),
+            .quit,
+        ], "\(rows)")
+    }
+
+    @Test("with nothing in pending/ there is no line to transcribe again")
+    func noTranscribeAgainRow() {
+        let rows = MenuLayout.rows(for: conditions(history: 3, kept: true, pending: 0))
+        #expect(!rows.contains { if case .transcribeAgain = $0 { return true }; return $0 == .transcribingAgain }, "\(rows)")
+    }
+
+    @Test("during a dictation the line is there and greyed")
+    func transcribeAgainDuringADictation() {
+        let rows = MenuLayout.rows(for: conditions(history: 1, kept: true, pending: 1, dictating: true))
+        #expect(rows.contains(.transcribeAgain(count: 1, enabled: false)), "\(rows)")
+        #expect(!rows.contains(.transcribeAgain(count: 1, enabled: true)))
+    }
+
+    /// The file running is still in `pending/`, and a deleted one may leave
+    /// none: the line says the queue runs either way.
+    @Test("while the queue runs the line says so, greyed, in the same place, even during a dictation",
+          arguments: [(0, false), (2, false), (2, true)])
+    func transcribingAgainRow(pending: Int, dictating: Bool) {
+        let rows = MenuLayout.rows(for: conditions(history: 1, kept: pending > 0, pending: pending,
+                                                   dictating: dictating, again: true))
+        #expect(Array(rows[5...7]) == [.separator, .transcribingAgain, .copyLastTranscription], "\(rows)")
+        #expect(!rows.contains { if case .transcribeAgain = $0 { return true }; return false })
+    }
+
+    @Test("the title carries the count", arguments: [(1, "Transcribe Again (1)"), (12, "Transcribe Again (12)")])
+    func transcribeAgainTitle(count: Int, title: String) {
+        #expect(MenuLayout.transcribeAgainTitle(count: count) == title)
+    }
+
+    /// Reaudit R1 of part 3: with "Transcribe Again", `pending/` shrinks too,
+    /// so the count can stay with the list changed under the question.
+    @Test("pending/ changes and its count does not: the question still comes back")
+    func clearSamePendingCountOtherList() {
+        let shown = Self.reading(1...2, ["20261221-211305", "20261221-211306"])
+        let after = Self.reading(1...2, ["20261221-211306", "20261222-014500"])
+        #expect(shown.pendingAudio.count == after.pendingAudio.count)
+        let run = Self.run(readings: [shown, after], answers: [true, true])
+        #expect(run.confirmed == after)
+        #expect(run.asked == [Self.question(shown), Self.question(after, changed: true)])
+    }
+
+    /// The click only hands over: the refusals, the model alert and the queue
+    /// are the cycle's, under test. Nothing else calls it, so nothing repeats
+    /// on its own: not at launch, not on a timer.
+    @Test("the line's click reaches the cycle, and only the click does")
+    func transcribeAgainWiring() throws {
+        let source = try Self.mainSource()
+        let click = try Self.body(of: "@objc private func transcribeAgain() {", in: source)
+        #expect(Self.codeLines(click) == ["cycle.transcribeAgain()"], "the click:\n\(click)")
+        let code = source.components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.hasPrefix("//") }
+        #expect(code.filter { $0.contains("transcribeAgain()") } == [
+            "@objc private func transcribeAgain() {",
+            "cycle.transcribeAgain()",
+        ], "one caller")
+        #expect(code.filter { $0.contains("#selector(transcribeAgain)") } == [
+            "return enabled ? action(title, #selector(transcribeAgain)) : disabled(title)",
+        ], "one item reaches it")
+
+        let members: [(String, [String])] = [
+            ("func pendingAudioOldestFirst() -> [URL] {", ["keptAudio.pendingOldestFirst()"]),
+            ("func loadPendingAudio(_ url: URL) async -> Result<[Float], TranscriptionFailure> {",
+             ["await keptAudio.samples(of: url)"]),
+            ("func pendingAudioExists(_ url: URL) -> Bool {", ["FileManager.default.fileExists(atPath: url.path)"]),
+            ("func promotePendingAudio(_ url: URL) -> String? {", ["keptAudio.promote(url)"]),
+        ]
+        for (marker, lines) in members {
+            let body = try Self.body(of: marker, in: source)
+            #expect(Self.codeLines(body) == lines, "\(marker)\n\(body)")
+        }
     }
 }

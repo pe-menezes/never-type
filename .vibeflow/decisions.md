@@ -3,6 +3,39 @@
 Registro das decisões de arquitetura, a mais recente primeiro. O backlog guarda
 a lista curta em "Decidido e fechado"; aqui fica o contexto de cada uma.
 
+### 2026-12-22: "Transcribe Again" devolve `pending/` ao modelo, e o ditado vem primeiro
+**Decision:** Uma linha no menu, "Transcribe Again (N)", acima de "Copy Last
+Transcription", quando há áudio em `pending/`. O clique manda a fila ao modelo,
+do mais velho ao mais novo pela data da última escrita
+(`KeptAudio.pendingOldestFirst`), um arquivo por vez, com o vocabulário do
+ditado. O que vira texto recebe as trocas e entra no topo do histórico, sem colar
+e sem área de transferência; só depois o áudio vira `last.wav`
+(`KeptAudio.promote`, um `rename(2)`). Vazio também vira `last.wav`; o que falha
+de novo, e o arquivo que não abre, não é WAV ou não está em 16 bits, 16 kHz e
+mono, fica, com linha no log, e a fila segue. A leitura roda fora da main
+(`KeptAudio.samples(of:)`, assíncrona e sem ator). A repetição tem sessão
+própria no `DictationCycle` (`retrySession`, lida por `transcribingAgain`), e
+`isTranscribing` continua a falar só do ditado. A bolinha, o ícone e a falha
+que fica têm um dono por vez (`retryOwnsDisplay`): a fila começa como um ditado
+começa, apagando a falha que fica e os avisos curtos; o ditado que começa a
+gravar, ou cujo gravador falha ao abrir, toma os três, e dali em diante o
+progresso e o fim da fila não mexem em nada. O arquivo em curso termina, e o
+resto espera outro clique. O áudio apagado no meio não volta como texto: a
+conferência é no disco, logo antes do histórico, e a fila para.
+**Context:** Fecha o "até virar texto" da decisão de 2026-12-21. O contexto do
+whisper faz uma transcrição por vez e `Transcriber` não tem como abortar, então
+o texto do ditado novo espera o arquivo em curso. Com uma sessão só para os
+dois, a soltura de um ditado durante a fila caía no `guard` de
+`transcriptionSession.begin()` e a fala sumia sem linha (auditoria da parte 2).
+**Discarded alternatives:** Repetir sozinho na abertura (um áudio que derruba o
+app o derrubaria a cada abertura, e apagar ou repetir é da pessoa). Abortar a
+repetição quando um ditado começa (`Transcriber` não aborta no meio, e criar
+isso mexe no núcleo do whisper por um ganho de segundos). Bloquear a tecla
+durante a fila (a pessoa perderia a fala de agora para recuperar a de antes; o
+ditado vem primeiro). Teto de tentativas ou prazo (o áudio some em silêncio).
+Converter áudio de outro formato (não é trabalho do app; o arquivo fica e a
+linha diz o formato).
+
 ### 2026-12-21: O áudio que não virou texto fica guardado, e "Clear History…" sobe para a raiz
 **Decision:** O nome do arquivo diz o estado do áudio, numa regra só do Core
 (`KeptAudio`): `recording.wav` gravando e transcrevendo; `last.wav` quando virou

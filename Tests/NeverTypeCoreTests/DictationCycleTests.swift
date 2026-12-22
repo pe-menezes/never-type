@@ -67,6 +67,11 @@ struct DictationCycleTests {
         case addToHistory(String)
         case insert(String)
         case waitBeforeSettling
+        /// The four passages of "Transcribe Again", by the file's name.
+        case pendingQueue
+        case loadPending(String)
+        case pendingExists(String)
+        case promote(String)
         case returned(Bool)
     }
 
@@ -112,6 +117,21 @@ struct DictationCycleTests {
         /// they started in.
         var holdsFlash = false
         var pendingFlashes: [CheckedContinuation<Void, Never>?] = []
+
+        /// "Transcribe Again" reads and moves real files: a `KeptAudio` on a
+        /// temporary folder of the test's own.
+        var kept: KeptAudio?
+        /// Each transcription by the order it was asked, from zero: the ones
+        /// in `heldTranscriptions` wait for `answerTranscription(_:)`, and
+        /// `answers` overrides `answer` for one of them. A dictation and a
+        /// file of the queue can be held at once.
+        var transcriptionsAsked = 0
+        var heldTranscriptions: Set<Int> = []
+        var heldContinuations: [Int: CheckedContinuation<Void, Never>] = [:]
+        var answers: [Int: Result<(text: String, ms: Int), TranscriptionFailure>] = [:]
+        /// On, the read of a file of the queue waits for `endLoad()`.
+        var holdsLoad = false
+        var heldLoad: CheckedContinuation<Void, Never>?
 
         var microphoneAccess: MicrophoneAccess { calls.append(.readMicrophone); return microphone }
         var accessibilityGranted: Bool { calls.append(.readAccessibility); return accessibility }
@@ -183,10 +203,14 @@ struct DictationCycleTests {
             -> Result<(text: String, ms: Int), TranscriptionFailure> {
             calls.append(.transcribe(samples, prompt: prompt))
             progressReports.append(onProgress)
+            let index = transcriptionsAsked
+            transcriptionsAsked += 1
             if holdsTranscription {
                 await withCheckedContinuation { pendingTranscription = $0 }
+            } else if heldTranscriptions.contains(index) {
+                await withCheckedContinuation { heldContinuations[index] = $0 }
             }
-            return answer
+            return answers[index] ?? answer
         }
         func applyReplacements(to text: String) -> String {
             calls.append(.applyReplacements(text))
@@ -208,6 +232,38 @@ struct DictationCycleTests {
         func endWait(_ index: Int) {
             pendingFlashes[index]?.resume()
             pendingFlashes[index] = nil
+        }
+
+        func pendingAudioOldestFirst() -> [URL] {
+            calls.append(.pendingQueue)
+            return kept?.pendingOldestFirst() ?? []
+        }
+        func loadPendingAudio(_ url: URL) async -> Result<[Float], TranscriptionFailure> {
+            calls.append(.loadPending(url.lastPathComponent))
+            if holdsLoad {
+                await withCheckedContinuation { heldLoad = $0 }
+            }
+            guard let kept else { return .failure(TranscriptionFailure(reason: "no folder in the fake")) }
+            return await kept.samples(of: url)
+        }
+        func pendingAudioExists(_ url: URL) -> Bool {
+            calls.append(.pendingExists(url.lastPathComponent))
+            return FileManager.default.fileExists(atPath: url.path)
+        }
+        func promotePendingAudio(_ url: URL) -> String? {
+            calls.append(.promote(url.lastPathComponent))
+            return kept?.promote(url)
+        }
+
+        func endLoad() {
+            heldLoad?.resume()
+            heldLoad = nil
+        }
+
+        /// Lets the `index`-th transcription answer, once it is held.
+        func answerTranscription(_ index: Int) {
+            heldContinuations[index]?.resume()
+            heldContinuations[index] = nil
         }
 
         /// Lets a held transcription answer, if one is held.
@@ -1400,5 +1456,478 @@ struct DictationCycleTests {
             .hidePill, .settleIcon(transcribing: false),
             .addToHistory("sample text"), .insert("sample text"), .keep(.complete, .last),
         ]), "\(app.calls)")
+    }
+}
+
+// MARK: - m. Transcribe Again (never-type-nucleo part 3b)
+
+/// The audio that never became text, back from `pending/` by a click. Every
+/// test runs on a temporary folder of its own, with real files, and compares
+/// the whole list of calls.
+extension DictationCycleTests {
+
+    private struct PendingFile {
+        let name: String
+        let frames: Int
+        /// After a fixed date: the order of the queue.
+        let seconds: Double
+    }
+
+    private static let againBase = ISO8601DateFormatter().date(from: "2026-12-21T21:13:05Z")!
+
+    /// A cycle and its app over a temporary folder with `files` in
+    /// `pending/`, and the samples each file holds, read back by
+    /// `AVAudioFile`, never by the code under test.
+    @MainActor
+    private func makeAgain(_ files: [PendingFile]) throws -> (DictationCycle, FakeApp, KeptAudio, [String: [Float]]) {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nevertype-cycle-again-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let kept = KeptAudio(folder: folder)
+        var samples: [String: [Float]] = [:]
+        for file in files {
+            let url = kept.pendingFolder.appendingPathComponent(file.name)
+            try TestWAV.write(to: url, frames: file.frames)
+            try TestWAV.setModified(url, Self.againBase.addingTimeInterval(file.seconds))
+            samples[file.name] = file.frames > 0 ? try TestWAV.samples(at: url) : []
+        }
+        let (cycle, app) = make()
+        app.kept = kept
+        return (cycle, app, kept, samples)
+    }
+
+    private func pendingNames(_ kept: KeptAudio) -> [String] {
+        kept.pendingAudio().map(\.lastPathComponent)
+    }
+
+    /// What a click that starts the queue does before the first file.
+    private func againStart(_ count: Int, failing: Bool = false) -> [Call] {
+        [.readRecording, .readModel, .pendingQueue,
+         .settleIcon(transcribing: false, failing: failing), .pillTranscribing,
+         .log("transcribe again: \(count) audio file\(count == 1 ? "" : "s") in pending/, oldest first")]
+    }
+
+    /// One file read and handed to the model, with the vocabulary's prompt.
+    private func againRead(_ name: String, _ samples: [Float]) -> [Call] {
+        [.loadPending(name),
+         .log("transcribing again pending/\(name): \(samples.count) samples (\(String(format: "%.1f", Double(samples.count) / 16_000)) s)"),
+         .readPrompt, .transcribe(samples, prompt: "NeverType, whisper")]
+    }
+
+    /// One file that became text: the replacements, the line, the check on
+    /// disk, the history, and only then the passage to `last.wav`.
+    private func againText(_ name: String, _ samples: [Float], said: String, corrected: String? = nil,
+                           ms: Int = 120) -> [Call] {
+        let text = corrected ?? said
+        let line = "transcribed again in \(ms) ms: \(said.count) chars"
+            + (text != said ? ", \(text.count) after replacements" : "")
+        return againRead(name, samples) + [
+            .applyReplacements(said), .log(line), .pendingExists(name), .addToHistory(text), .promote(name),
+        ]
+    }
+
+    private func summary(text: Int, empty: Int = 0, failed: Int = 0, notTried: String = "") -> Call {
+        .log("transcribe again: \(text) became text, \(empty) came back empty, \(failed) failed and stay in pending/" + notTried)
+    }
+
+    @MainActor
+    private func untilTheQueueEnds(_ cycle: DictationCycle) async {
+        await turns { !cycle.transcribingAgain }
+        await drain()
+    }
+
+    // MARK: m1. The queue
+
+    @Test("the queue goes oldest first by date, with the vocabulary, into the history only, and each audio becomes last.wav after its text")
+    @MainActor
+    func againInOrder() async throws {
+        let (cycle, app, kept, samples) = try makeAgain([
+            PendingFile(name: "20261221-211305.wav", frames: 16_000, seconds: 30),
+            PendingFile(name: "20261221-211305-2.wav", frames: 8_000, seconds: 10),
+            PendingFile(name: "20261221-211309.wav", frames: 4_000, seconds: 20),
+        ])
+        defer { try? FileManager.default.removeItem(at: kept.folder) }
+        let newest = try Data(contentsOf: kept.pendingFolder.appendingPathComponent("20261221-211305.wav"))
+        app.answers = [0: .success(("first text", 120)), 1: .success(("second text", 120)), 2: .success(("third text", 120))]
+        app.replacements = { $0.replacingOccurrences(of: "text", with: "words") }
+
+        cycle.transcribeAgain()
+        #expect(cycle.transcribingAgain)
+        #expect(!cycle.isTranscribing, "the queue is not a dictation: the key, the icon rule and the update check do not see it")
+        await untilTheQueueEnds(cycle)
+
+        var expected: [Call] = againStart(3)
+        expected += againText("20261221-211305-2.wav", samples["20261221-211305-2.wav"]!,
+                              said: "first text", corrected: "first words")
+        expected += againText("20261221-211309.wav", samples["20261221-211309.wav"]!,
+                              said: "second text", corrected: "second words")
+        expected += againText("20261221-211305.wav", samples["20261221-211305.wav"]!,
+                              said: "third text", corrected: "third words")
+        expected += [summary(text: 3), .hidePill, .settleIcon(transcribing: false)]
+        #expect(app.calls == expected, "\(app.calls)")
+        #expect(!app.calls.contains { if case .insert = $0 { return true }; return false }, "never pasted")
+        #expect(pendingNames(kept).isEmpty)
+        #expect(try Data(contentsOf: kept.lastURL) == newest, "the last one of the queue is last.wav")
+        #expect(!cycle.transcribingAgain)
+        #expect(!cycle.showsFailure)
+    }
+
+    /// Empty is not a failure to keep: the audio becomes `last.wav`, as a
+    /// dictation's does, or the line would stay in the menu for good. From a
+    /// second on, the two seconds of failure the dictation already shows.
+    @Test("an empty text makes the audio last.wav with no history: under a second at rest, a second or more a failure for two seconds",
+          arguments: [(8_000, false), (16_000, true)])
+    @MainActor
+    func againEmpty(frames: Int, fails: Bool) async throws {
+        let name = "20261221-211305.wav"
+        let (cycle, app, kept, samples) = try makeAgain([PendingFile(name: name, frames: frames, seconds: 0)])
+        defer { try? FileManager.default.removeItem(at: kept.folder) }
+        app.answer = .success(("", 80))
+
+        cycle.transcribeAgain()
+        await untilTheQueueEnds(cycle)
+
+        let end: [Call] = fails ? Self.briefFailure : [.hidePill, .settleIcon(transcribing: false)]
+        #expect(app.calls == againStart(1) + againRead(name, samples[name]!) + [
+            .applyReplacements(""), .log("transcribed again in 80 ms: 0 chars"), .pendingExists(name),
+            .log("pending/\(name) came back empty: nothing for the history"), .promote(name),
+            summary(text: 0, empty: 1),
+        ] + end, "\(app.calls)")
+        #expect(pendingNames(kept).isEmpty)
+        #expect(FileManager.default.fileExists(atPath: kept.lastURL.path))
+    }
+
+    @Test("a file that fails again stays in pending/ with its line, the queue goes on, and the end shows the failure that stays")
+    @MainActor
+    func againFailsAgain() async throws {
+        let (cycle, app, kept, samples) = try makeAgain([
+            PendingFile(name: "20261221-211305.wav", frames: 4_000, seconds: 0),
+            PendingFile(name: "20261221-211306.wav", frames: 4_000, seconds: 1),
+        ])
+        defer { try? FileManager.default.removeItem(at: kept.folder) }
+        let failing = try Data(contentsOf: kept.pendingFolder.appendingPathComponent("20261221-211305.wav"))
+        app.answers = [0: .failure(TranscriptionFailure(reason: "whisper_full returned -6"))]
+
+        cycle.transcribeAgain()
+        await untilTheQueueEnds(cycle)
+
+        var expected: [Call] = againStart(2)
+        expected += againRead("20261221-211305.wav", samples["20261221-211305.wav"]!)
+        expected += [.log("TRANSCRIPTION FAILED again for pending/20261221-211305.wav: whisper_full returned -6; it stays in pending/")]
+        expected += againText("20261221-211306.wav", samples["20261221-211306.wav"]!, said: "sample text")
+        expected += [.pendingExists("20261221-211305.wav"), summary(text: 1, failed: 1), .draw(.blocked), .pillFailed]
+        #expect(app.calls == expected, "\(app.calls)")
+        #expect(pendingNames(kept) == ["20261221-211305.wav"])
+        #expect(try Data(contentsOf: kept.pendingFolder.appendingPathComponent("20261221-211305.wav")) == failing)
+        #expect(cycle.showsFailure, "it stays until a dictation records")
+    }
+
+    /// Finding L4 of part 3: a header cut by a power loss reaches `pending/`
+    /// with no audio to read.
+    @Test("a file that cannot be read is a failure of that file: it stays untouched, with its line, and the queue goes on")
+    @MainActor
+    func againUnreadable() async throws {
+        let (cycle, app, kept, samples) = try makeAgain([
+            PendingFile(name: "20261221-211305.wav", frames: 4_000, seconds: 0),
+            PendingFile(name: "20261221-211307.wav", frames: 4_000, seconds: 2),
+        ])
+        defer { try? FileManager.default.removeItem(at: kept.folder) }
+        let cut = kept.pendingFolder.appendingPathComponent("20261221-211306.wav")
+        try Data("RIFF".utf8).write(to: cut)
+        try TestWAV.setModified(cut, Self.againBase.addingTimeInterval(1))
+        app.answers = [0: .success(("one", 50)), 1: .success(("two", 50))]
+
+        cycle.transcribeAgain()
+        await untilTheQueueEnds(cycle)
+
+        var expected: [Call] = againStart(3)
+        expected += againText("20261221-211305.wav", samples["20261221-211305.wav"]!, said: "one", ms: 50)
+        expected += [.loadPending("20261221-211306.wav"),
+                     .log("transcribe again: pending/20261221-211306.wav could not be read (it is not a WAV file): it stays in pending/")]
+        expected += againText("20261221-211307.wav", samples["20261221-211307.wav"]!, said: "two", ms: 50)
+        expected += [.pendingExists("20261221-211306.wav"), summary(text: 2, failed: 1), .draw(.blocked), .pillFailed]
+        #expect(app.calls == expected, "\(app.calls)")
+        #expect(pendingNames(kept) == ["20261221-211306.wav"])
+        #expect(try Data(contentsOf: cut) == Data("RIFF".utf8))
+    }
+
+    // MARK: m2. The click
+
+    @Test("a click during a recording or a dictation's transcription is refused with its line, and touches nothing")
+    @MainActor
+    func againRefusedDuringADictation() async throws {
+        let (cycle, app, kept, _) = try makeAgain([PendingFile(name: "20261221-211305.wav", frames: 1_600, seconds: 0)])
+        defer { try? FileManager.default.removeItem(at: kept.folder) }
+        app.recording = true
+        cycle.transcribeAgain()
+        await drain()
+        #expect(app.calls == [.readRecording, .log("transcribe again: ignored, a dictation is in progress")], "\(app.calls)")
+
+        app.calls = []
+        try await holdATranscription(cycle, app)
+        cycle.transcribeAgain()
+        await drain()
+        #expect(app.calls == [.readRecording, .log("transcribe again: ignored, a dictation is in progress")], "\(app.calls)")
+        #expect(!cycle.transcribingAgain)
+        #expect(pendingNames(kept) == ["20261221-211305.wav"])
+        app.answerTranscription()
+    }
+
+    @Test("a second click while the queue runs is refused with its line")
+    @MainActor
+    func againRefusedWhileRunning() async throws {
+        let (cycle, app, kept, _) = try makeAgain([PendingFile(name: "20261221-211305.wav", frames: 1_600, seconds: 0)])
+        defer { try? FileManager.default.removeItem(at: kept.folder) }
+        app.heldTranscriptions = [0]
+        cycle.transcribeAgain()
+        await turns { app.heldContinuations[0] != nil }
+        app.calls = []
+        cycle.transcribeAgain()
+        await drain()
+        #expect(app.calls == [.readRecording, .log("transcribe again: ignored, it is already running")], "\(app.calls)")
+        app.answerTranscription(0)
+        await untilTheQueueEnds(cycle)
+    }
+
+    @Test("with no model the click shows the key's alert, after returning, and touches nothing")
+    @MainActor
+    func againWithoutAModel() async throws {
+        let (cycle, app, kept, _) = try makeAgain([PendingFile(name: "20261221-211305.wav", frames: 1_600, seconds: 0)])
+        defer { try? FileManager.default.removeItem(at: kept.folder) }
+        app.model = .notLoaded
+        cycle.transcribeAgain()
+        app.calls.append(.returned(false))
+        await drain()
+        #expect(app.calls == [
+            .readRecording, .readModel, .draw(.blocked), .log("model not loaded: transcribe again did not start"),
+            .returned(false), .modelAlert,
+        ], "\(app.calls)")
+        #expect(pendingNames(kept) == ["20261221-211305.wav"])
+    }
+
+    @Test("with nothing in pending/ the click only says so")
+    @MainActor
+    func againWithNothing() async throws {
+        let (cycle, app, kept, _) = try makeAgain([])
+        defer { try? FileManager.default.removeItem(at: kept.folder) }
+        cycle.transcribeAgain()
+        await drain()
+        #expect(app.calls == [.readRecording, .readModel, .pendingQueue, .log("transcribe again: nothing in pending/")],
+                "\(app.calls)")
+        #expect(!cycle.transcribingAgain)
+    }
+
+    // MARK: m3. Who owns the pill and the icon
+
+    @Test("the queue starts as a dictation starts: the failure that stays goes, and a queue that all became text ends at rest")
+    @MainActor
+    func againClearsTheStandingFailure() async throws {
+        let name = "20261221-211305.wav"
+        let (cycle, app, kept, samples) = try makeAgain([PendingFile(name: name, frames: 1_600, seconds: 0)])
+        defer { try? FileManager.default.removeItem(at: kept.folder) }
+        app.recording = true
+        app.answers = [0: .failure(TranscriptionFailure(reason: "no"))]
+        send(.released, to: cycle, app)
+        await turns { app.calls.contains(.pillFailed) }
+        await drain()
+        #expect(cycle.showsFailure)
+        app.calls = []
+
+        cycle.transcribeAgain()
+        await untilTheQueueEnds(cycle)
+        #expect(app.calls == againStart(1) + againText(name, samples[name]!, said: "sample text")
+            + [summary(text: 1), .hidePill, .settleIcon(transcribing: false)], "\(app.calls)")
+        #expect(!cycle.showsFailure)
+    }
+
+    @Test("the queue takes a short warning away too: the old wait's end leaves the queue's pill and icon alone")
+    @MainActor
+    func againTakesAShortWarning() async throws {
+        let name = "20261221-211305.wav"
+        let (cycle, app, kept, _) = try makeAgain([PendingFile(name: name, frames: 1_600, seconds: 0)])
+        defer { try? FileManager.default.removeItem(at: kept.folder) }
+        app.holdsFlash = true
+        app.recording = true
+        app.insertOutcome = .failed("no target")
+        send(.released, to: cycle, app)
+        await turns { app.pendingFlashes.count == 1 }
+        #expect(cycle.showsFailure)
+        app.heldTranscriptions = [1]
+        cycle.transcribeAgain()
+        await turns { app.heldContinuations[1] != nil }
+        #expect(!cycle.showsFailure)
+        app.calls = []
+
+        app.endWait(0)
+        await drain()
+        #expect(app.calls == [], "the old wait put the queue's pill or icon to rest: \(app.calls)")
+        app.answerTranscription(1)
+        await untilTheQueueEnds(cycle)
+    }
+
+    @Test("progress reaches the pill only for the file running, while the queue owns it")
+    @MainActor
+    func againProgress() async throws {
+        let (cycle, app, kept, _) = try makeAgain([
+            PendingFile(name: "20261221-211305.wav", frames: 1_600, seconds: 0),
+            PendingFile(name: "20261221-211306.wav", frames: 1_600, seconds: 1),
+        ])
+        defer { try? FileManager.default.removeItem(at: kept.folder) }
+        app.heldTranscriptions = [0, 1]
+        cycle.transcribeAgain()
+        await turns { app.heldContinuations[0] != nil }
+        app.calls = []
+        app.progressReports[0](40)
+        await drain()
+        #expect(app.calls == [.pillProgress(40)], "\(app.calls)")
+
+        app.answerTranscription(0)
+        await turns { app.heldContinuations[1] != nil }
+        app.calls = []
+        app.progressReports[0](90)
+        await drain()
+        #expect(app.calls == [], "a file already done moved the pill: \(app.calls)")
+        app.progressReports[1](30)
+        await drain()
+        #expect(app.calls == [.pillProgress(30)], "\(app.calls)")
+        app.answerTranscription(1)
+        await untilTheQueueEnds(cycle)
+    }
+
+    // MARK: m4. The dictation comes first
+
+    /// The test of the "ready when": the queue's transcription held, and a
+    /// whole dictation in the middle, key, release and pasted text.
+    @Test("a dictation in the middle of the queue records at once, is pasted, takes the pill, and the rest of the queue waits")
+    @MainActor
+    func againDictationInTheMiddle() async throws {
+        let first = "20261221-211305.wav"
+        let (cycle, app, kept, samples) = try makeAgain([
+            PendingFile(name: first, frames: 4_000, seconds: 0),
+            PendingFile(name: "20261221-211306.wav", frames: 4_000, seconds: 1),
+        ])
+        defer { try? FileManager.default.removeItem(at: kept.folder) }
+        let audio = try Data(contentsOf: kept.pendingFolder.appendingPathComponent(first))
+        app.heldTranscriptions = [0]
+        app.answers = [0: .success(("again", 70))]
+        cycle.transcribeAgain()
+        await turns { app.heldContinuations[0] != nil }
+        app.progressReports[0](40)
+        await drain()
+        #expect(app.calls == againStart(2) + againRead(first, samples[first]!) + [.pillProgress(40)], "\(app.calls)")
+        app.calls = []
+
+        #expect(send(.pressed, to: cycle, app), "the key is not refused by the queue")
+        app.progressReports[0](60)
+        await drain()
+        #expect(send(.released, to: cycle, app))
+        await turns { app.calls.contains(.keep(.complete, .last)) }
+        await drain()
+        #expect(app.calls == readsBeforeDeciding(.authorized, true) + [
+            .startRecording, .readMediaPause, .tone(.started), .draw(.recording), .showPill, .returned(true),
+        ] + release(samples: app.samples, prompt: "NeverType, whisper", then: [
+            .applyReplacements("sample text"),
+            .log("transcribed in 120 ms: 11 chars"),
+            .hidePill, .settleIcon(transcribing: false),
+            .addToHistory("sample text"), .insert("sample text"), .keep(.complete, .last),
+        ]), "the dictation, with no progress of the queue on its pill: \(app.calls)")
+        #expect(cycle.transcribingAgain, "the file running ends on its own")
+        app.calls = []
+
+        app.answerTranscription(0)
+        await untilTheQueueEnds(cycle)
+        #expect(app.calls == [
+            .applyReplacements("again"), .log("transcribed again in 70 ms: 5 chars"), .pendingExists(first),
+            .addToHistory("again"), .promote(first),
+            summary(text: 1, notTried: "; 1 not tried, because a dictation started: it waits for another click"),
+        ], "the end of the queue leaves the pill and the icon to the dictation: \(app.calls)")
+        #expect(pendingNames(kept) == ["20261221-211306.wav"])
+        #expect(try Data(contentsOf: kept.lastURL) == audio)
+        #expect(!cycle.showsFailure)
+    }
+
+    @Test("a dictation whose recorder fails to open in the middle keeps its failure past the end of the queue")
+    @MainActor
+    func againDictationFailsToOpen() async throws {
+        let first = "20261221-211305.wav"
+        let (cycle, app, kept, _) = try makeAgain([
+            PendingFile(name: first, frames: 4_000, seconds: 0),
+            PendingFile(name: "20261221-211306.wav", frames: 4_000, seconds: 1),
+        ])
+        defer { try? FileManager.default.removeItem(at: kept.folder) }
+        app.heldTranscriptions = [0]
+        cycle.transcribeAgain()
+        await turns { app.heldContinuations[0] != nil }
+        app.calls = []
+
+        app.startError = OpenFailed()
+        #expect(!send(.pressed, to: cycle, app))
+        app.progressReports[0](60)
+        app.answerTranscription(0)
+        await untilTheQueueEnds(cycle)
+        #expect(app.calls == readsBeforeDeciding(.authorized, true) + [
+            .startRecording, .draw(.blocked), .pillFailed, .log("failed to start recording: the input device is gone"),
+            .returned(false),
+            .applyReplacements("sample text"), .log("transcribed again in 120 ms: 11 chars"), .pendingExists(first),
+            .addToHistory("sample text"), .promote(first),
+            summary(text: 1, notTried: "; 1 not tried, because a dictation started: it waits for another click"),
+        ], "\(app.calls)")
+        #expect(cycle.showsFailure, "the queue's end erased the newer failure")
+        #expect(pendingNames(kept) == ["20261221-211306.wav"])
+    }
+
+    // MARK: m5. Deleted in the middle
+
+    @Test("an audio deleted while it is transcribed again does not come back as text, and the queue stops")
+    @MainActor
+    func againDeletedInTheMiddle() async throws {
+        let first = "20261221-211305.wav"
+        let (cycle, app, kept, _) = try makeAgain([
+            PendingFile(name: first, frames: 4_000, seconds: 0),
+            PendingFile(name: "20261221-211306.wav", frames: 4_000, seconds: 1),
+        ])
+        defer { try? FileManager.default.removeItem(at: kept.folder) }
+        app.heldTranscriptions = [0]
+        cycle.transcribeAgain()
+        await turns { app.heldContinuations[0] != nil }
+        app.calls = []
+
+        try FileManager.default.removeItem(at: kept.pendingFolder.appendingPathComponent(first))
+        app.answerTranscription(0)
+        await untilTheQueueEnds(cycle)
+        #expect(app.calls == [
+            .applyReplacements("sample text"), .log("transcribed again in 120 ms: 11 chars"), .pendingExists(first),
+            .log("pending/\(first) was deleted while it was transcribed again: its text was dropped, and the queue stops"),
+            summary(text: 0, notTried: "; 1 not tried, because an audio was deleted: it waits for another click"),
+            .hidePill, .settleIcon(transcribing: false),
+        ], "\(app.calls)")
+        #expect(pendingNames(kept) == ["20261221-211306.wav"])
+        #expect(!FileManager.default.fileExists(atPath: kept.lastURL.path))
+    }
+
+    /// A file read but not yet handed to the model is not the file running:
+    /// handed over, it would make the dictation's text wait for it.
+    @Test("a dictation that starts while a file is read stops the queue before that file reaches the model")
+    @MainActor
+    func againDictationDuringTheRead() async throws {
+        let first = "20261221-211305.wav"
+        let (cycle, app, kept, _) = try makeAgain([
+            PendingFile(name: first, frames: 4_000, seconds: 0),
+            PendingFile(name: "20261221-211306.wav", frames: 4_000, seconds: 1),
+        ])
+        defer { try? FileManager.default.removeItem(at: kept.folder) }
+        app.holdsLoad = true
+        cycle.transcribeAgain()
+        await turns { app.heldLoad != nil }
+        #expect(send(.pressed, to: cycle, app))
+        app.calls = []
+
+        app.endLoad()
+        await untilTheQueueEnds(cycle)
+        #expect(app.calls == [
+            summary(text: 0, notTried: "; 2 not tried, because a dictation started: they wait for another click"),
+        ], "\(app.calls)")
+        #expect(pendingNames(kept) == [first, "20261221-211306.wav"])
+        #expect(app.recording, "the dictation goes on")
     }
 }

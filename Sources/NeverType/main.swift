@@ -2,11 +2,12 @@ import AppKit
 import AVFoundation
 import NeverTypeCore
 
-/// The app's folder, `~/Library/Application Support/NeverType/`. Transcription
-/// does not read audio from here: it uses the samples kept in memory
+/// The app's folder, `~/Library/Application Support/NeverType/`. A dictation is
+/// not transcribed from here: it uses the samples kept in memory
 /// (`recorder.lastSamples`). The WAV is the dictation's backup copy, kept until
 /// it becomes text (`KeptAudio`, since 2026-12-21; before, a dictation whose
-/// transcription failed was lost).
+/// transcription failed was lost). "Transcribe Again" is the one reader of
+/// audio here, the files in `pending/` (since 2026-12-22).
 ///
 /// What stays on disk is more than one copy of what you said, and this comment
 /// once claimed otherwise (backlog D4). In this folder there are:
@@ -18,8 +19,8 @@ import NeverTypeCore
 ///   before. "Clear History" deletes it (since 2026-08-29; before that it was
 ///   left behind).
 /// - `pending/<date>.wav`: the audio of each dictation whose transcription
-///   failed, and of one the app died in, kept until it becomes text or the
-///   person deletes it with "Clear History".
+///   failed, and of one the app died in, kept until "Transcribe Again" turns
+///   it into text or the person deletes it with "Clear History".
 /// - `historico.json` — the last 30 transcriptions, in plain text
 ///   (`TranscriptHistory`). "Clear History" deletes it.
 /// - `nevertype.log` — session diagnostics, truncated on every launch. Keeps the
@@ -708,6 +709,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSPasteboard.general.setString(text, forType: .string)
     }
 
+    /// The audio in `pending/` back to the model. The decisions, the
+    /// refusals and the queue are the cycle's, under test; nothing else calls
+    /// this, so nothing repeats on its own.
+    @objc private func transcribeAgain() {
+        cycle.transcribeAgain()
+    }
+
     @objc private func copyLastTranscript() {
         guard let lastTranscript else { return }
         copy(lastTranscript)
@@ -924,6 +932,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // A `recording.wav` counts only with no dictation using it.
             keptFiles: keptAudio.holdsAudio(includingRecording: !(recorder.isRecording || cycle.isTranscribing))
                 || !history.setAsideCopies.isEmpty,
+            pendingAudio: keptAudio.pendingAudio().count,
+            dictating: recorder.isRecording || cycle.isTranscribing,
+            transcribingAgain: cycle.transcribingAgain,
             triggerLabel: monitor.trigger.label,
             handsFreeEnabled: monitor.handsFreeEnabled,
             handsFreeKeyLabel: monitor.handsFreeTrigger?.label,
@@ -1006,6 +1017,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item.state = enabled ? .on : .off
             item.toolTip = "Pauses the app that is playing when you start recording and plays it again when you stop. A browser tab keeps playing."
             return item
+
+        // Greyed during a dictation: an item with no action is drawn
+        // disabled by the menu's automatic enabling, which `isEnabled` alone
+        // does not beat. The click asks again anyway (`DictationCycle`).
+        case .transcribeAgain(let count, let enabled):
+            let title = MenuLayout.transcribeAgainTitle(count: count)
+            return enabled ? action(title, #selector(transcribeAgain)) : disabled(title)
+
+        case .transcribingAgain:
+            return disabled("Transcribing Again…")
 
         case .copyLastTranscription:
             let item = action("Copy Last Transcription", #selector(copyLastTranscript))
@@ -1527,6 +1548,23 @@ extension AppDelegate: DictationSurroundings {
     /// pill, or a refusal from the menu on the icon only.
     func waitBeforeSettling() async {
         try? await Task.sleep(for: .seconds(2))
+    }
+
+    func pendingAudioOldestFirst() -> [URL] {
+        keptAudio.pendingOldestFirst()
+    }
+
+    /// Off the main thread: `samples(of:)` is async and isolated to no actor.
+    func loadPendingAudio(_ url: URL) async -> Result<[Float], TranscriptionFailure> {
+        await keptAudio.samples(of: url)
+    }
+
+    func pendingAudioExists(_ url: URL) -> Bool {
+        FileManager.default.fileExists(atPath: url.path)
+    }
+
+    func promotePendingAudio(_ url: URL) -> String? {
+        keptAudio.promote(url)
     }
 }
 

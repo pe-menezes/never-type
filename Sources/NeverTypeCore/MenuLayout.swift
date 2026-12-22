@@ -31,6 +31,12 @@ public enum MenuLayout {
         return "Vocabulary (\(count(terms, "term")), \(count(replacements, "replacement")))…"
     }
 
+    /// The title of the line that sends the audio in `pending/` back to the
+    /// model. With the count, so the person sees how many never became text.
+    public static func transcribeAgainTitle(count: Int) -> String {
+        "Transcribe Again (\(count))"
+    }
+
     /// The question "Clear History…" asks before deleting, with how many
     /// transcriptions and how many audio files that never became text go.
     /// Written here so the singular, the plural and the two cases with no
@@ -134,6 +140,12 @@ public enum MenuLayout {
         /// `historico.unreadable-*.json`, or a `recording.wav` left with no
         /// dictation using it. Read from disk at every rebuild.
         public let keptFiles: Bool
+        /// How many audio files are in `pending/`, never transcribed.
+        public let pendingAudio: Int
+        /// A dictation records or is transcribed (`DictationCycle.isTranscribing`).
+        public let dictating: Bool
+        /// "Transcribe Again" runs its queue (`DictationCycle.transcribingAgain`).
+        public let transcribingAgain: Bool
         /// The chosen key's name, `Trigger.label`.
         ///
         /// A value read from the state, the same as `historyCount`. The sentence
@@ -175,6 +187,9 @@ public enum MenuLayout {
                     showsDiagnostics: Bool,
                     historyCount: Int,
                     keptFiles: Bool = false,
+                    pendingAudio: Int = 0,
+                    dictating: Bool = false,
+                    transcribingAgain: Bool = false,
                     triggerLabel: String,
                     handsFreeEnabled: Bool,
                     handsFreeKeyLabel: String? = nil,
@@ -188,6 +203,9 @@ public enum MenuLayout {
             self.showsDiagnostics = showsDiagnostics
             self.historyCount = historyCount
             self.keptFiles = keptFiles
+            self.pendingAudio = pendingAudio
+            self.dictating = dictating
+            self.transcribingAgain = transcribingAgain
             self.triggerLabel = triggerLabel
             self.handsFreeEnabled = handsFreeEnabled
             self.handsFreeKeyLabel = handsFreeKeyLabel
@@ -231,6 +249,11 @@ public enum MenuLayout {
         /// and the author opened the menu after updating and did not find it
         /// (2026-10-03).
         case pauseMedia(enabled: Bool)
+        /// The audio in `pending/` back to the model, oldest first, into the
+        /// history (part 3b). Greyed during a dictation, which comes first.
+        case transcribeAgain(count: Int, enabled: Bool)
+        /// The same place while the queue runs, greyed.
+        case transcribingAgain
         case copyLastTranscription
         case history(count: Int)
         /// At the root, under the history block, whenever anything is kept.
@@ -304,8 +327,14 @@ public enum MenuLayout {
         // The block appears with the first transcription and the submenu with
         // the second: a "History (1)" holding the same text as the line above it
         // is a second copy of one item, not a history.
-        if conditions.historyCount > 0 || conditions.keptFiles {
+        if conditions.historyCount > 0 || conditions.keptFiles || conditions.transcribingAgain {
             rows.append(.separator)
+            // Above the history, because it is what the history is missing.
+            if conditions.transcribingAgain {
+                rows.append(.transcribingAgain)
+            } else if conditions.pendingAudio > 0 {
+                rows.append(.transcribeAgain(count: conditions.pendingAudio, enabled: !conditions.dictating))
+            }
             if conditions.historyCount > 0 {
                 rows.append(.copyLastTranscription)
             }

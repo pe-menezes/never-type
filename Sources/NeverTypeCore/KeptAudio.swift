@@ -28,6 +28,8 @@ public struct KeptAudio: Sendable {
     public typealias Move = @Sendable (_ from: URL, _ to: URL) throws -> Void
     public typealias Remove = @Sendable (_ url: URL) throws -> Void
     public typealias Repair = @Sendable (_ url: URL) throws -> WAVHeader.Repair
+    /// The bytes of a file in `pending/`, for "Transcribe Again".
+    public typealias Load = @Sendable (_ url: URL) throws -> Data
 
     /// Where a finished dictation's audio goes. The cycle decides which.
     public enum Place: Equatable, Sendable {
@@ -40,6 +42,7 @@ public struct KeptAudio: Sendable {
     private let replace: Move
     private let remove: Remove
     private let repair: Repair
+    private let load: Load
     private let now: @Sendable () -> Date
     private let timeZone: TimeZone
 
@@ -53,12 +56,17 @@ public struct KeptAudio: Sendable {
         }
     }
     public static let defaultRemove: Remove = { try FileManager.default.removeItem(at: $0) }
+    /// Mapped, not copied: the pages come from the file as the samples are
+    /// converted, so an hour of dictation (about 115 MB) costs the samples
+    /// in memory and not a second copy of the file.
+    public static let defaultLoad: Load = { try Data(contentsOf: $0, options: .alwaysMapped) }
 
     public init(folder: URL,
                 move: @escaping Move = KeptAudio.defaultMove,
                 replace: @escaping Move = KeptAudio.defaultReplace,
                 remove: @escaping Remove = KeptAudio.defaultRemove,
                 repair: @escaping Repair = { try WAVHeader.repair(at: $0) },
+                load: @escaping Load = KeptAudio.defaultLoad,
                 now: @escaping @Sendable () -> Date = { Date() },
                 timeZone: TimeZone = .current) {
         self.folder = folder
@@ -66,6 +74,7 @@ public struct KeptAudio: Sendable {
         self.replace = replace
         self.remove = remove
         self.repair = repair
+        self.load = load
         self.now = now
         self.timeZone = timeZone
     }
@@ -180,6 +189,107 @@ public struct KeptAudio: Sendable {
             try? remove(url)
         }
         return targets.filter { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    // MARK: - Transcribe Again
+
+    /// The audio in `pending/` in the order it was recorded: by the date of
+    /// each file's last write, which the repair gives back, and by the name
+    /// only between two files of the same date. The order of the names is
+    /// not the order of the recordings once a suffix comes in.
+    public func pendingOldestFirst() -> [URL] {
+        let dated = pendingAudio().map { url in
+            (url, ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date)
+                ?? .distantPast)
+        }
+        return dated.sorted { a, b in
+            a.1 != b.1 ? a.1 < b.1 : a.0.lastPathComponent < b.0.lastPathComponent
+        }.map(\.0)
+    }
+
+    /// The samples of a file in `pending/`, in the processing format, or why
+    /// it cannot be transcribed. Only the recorder's format is read (16-bit
+    /// PCM, 16 kHz, mono): converting someone else's file is not this app's
+    /// job, and a file that is not that is a failure of that file, left as
+    /// it is.
+    ///
+    /// Async and isolated to no actor, so it runs off the main thread: an
+    /// hour of dictation is about 115 MB on disk and twice that as samples,
+    /// and on the main thread the menu and the key would wait for the read.
+    public func samples(of url: URL) async -> Result<[Float], TranscriptionFailure> {
+        let bytes: Data
+        do {
+            bytes = try load(url)
+        } catch {
+            return .failure(TranscriptionFailure(reason: "it could not be opened (\(Self.code(error)))"))
+        }
+        return Self.decode(bytes)
+    }
+
+    /// The reading behind `samples(of:)`, the same chunk walk as
+    /// `WAVHeader.repair`, with no fixed offset: `AVAudioFile` puts `data`
+    /// at 4,096 bytes, after `JUNK` and `FLLR`.
+    static func decode(_ bytes: Data) -> Result<[Float], TranscriptionFailure> {
+        func fail(_ reason: String) -> Result<[Float], TranscriptionFailure> {
+            .failure(TranscriptionFailure(reason: reason))
+        }
+        let count = bytes.count
+        let start = bytes.startIndex
+        func byte(_ at: Int) -> UInt32 { UInt32(bytes[start + at]) }
+        func half(_ at: Int) -> Int { Int(byte(at) | byte(at + 1) << 8) }
+        func word(_ at: Int) -> Int { Int(byte(at) | byte(at + 1) << 8 | byte(at + 2) << 16 | byte(at + 3) << 24) }
+        func id(_ at: Int) -> String { String(decoding: bytes[(start + at)..<(start + at + 4)], as: UTF8.self) }
+
+        guard count >= 12, id(0) == "RIFF", id(8) == "WAVE" else { return fail("it is not a WAV file") }
+        var offset = 12
+        var format: (tag: Int, channels: Int, rate: Int, bits: Int)?
+        var audio: Range<Int>?
+        while offset + 8 <= count {
+            let size = word(offset + 4)
+            if id(offset) == "fmt " {
+                guard offset + 8 + 16 <= count else { return fail("it is not a WAV file") }
+                let at = offset + 8
+                format = (half(at), half(at + 2), word(at + 4), half(at + 14))
+            } else if id(offset) == "data" {
+                let first = offset + 8
+                // The declared size, or what is on disk when the file is
+                // shorter: a repair that could not run leaves the sizes at
+                // zero or too large.
+                let declared = size == 0 ? count - first : min(size, count - first)
+                audio = first..<(first + max(declared, 0))
+                break
+            }
+            offset += 8 + size + (size & 1)
+        }
+        guard let format, let audio else { return fail("it is not a WAV file") }
+        guard format.tag == 1, format.bits == 16 else { return fail("it is not 16-bit PCM, the recorder's format") }
+        guard format.rate == Int(AudioSpec.sampleRate), format.channels == 1 else {
+            let channels = "\(format.channels) channel\(format.channels == 1 ? "" : "s")"
+            return fail("it is \(format.rate) Hz with \(channels), not the recorder's \(Int(AudioSpec.sampleRate)) Hz mono")
+        }
+        let frames = audio.count / 2
+        guard frames > 0 else { return fail("it holds no audio") }
+        var samples = [Float](repeating: 0, count: frames)
+        bytes.withUnsafeBytes { raw in
+            for i in 0..<frames {
+                let value = Int16(littleEndian: raw.loadUnaligned(fromByteOffset: audio.lowerBound + 2 * i, as: Int16.self))
+                samples[i] = Float(value) / 32_768
+            }
+        }
+        return .success(samples)
+    }
+
+    /// An audio from `pending/` that became text, or came back empty, takes
+    /// the place of `last.wav`, in one `rename(2)`. Called only after the
+    /// text is in the history: if the app dies before this, the audio is
+    /// still in `pending/`, one copy too many and never one too few.
+    public func promote(_ url: URL) -> String? {
+        do {
+            try replace(url, lastURL)
+            return nil
+        } catch {
+            return "could not rename pending/\(url.lastPathComponent) to last.wav (\(Self.code(error))): it stays in pending/"
+        }
     }
 
     /// `YYYYMMDD-HHMMSS.wav` or `YYYYMMDD-HHMMSS-<n>.wav`, the names
