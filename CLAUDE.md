@@ -73,15 +73,21 @@ swift build && swift test     # swift-testing
 bash scripts/install.sh       # the one install command: builds, gets the model,
                               # installs into /Applications and opens the app
 python3 scripts/test-install-scripts.py   # the install scripts, against 127.0.0.1
-python3 scripts/test-install-audit.py     # the same, when a run is cut short
+python3 scripts/test-install-audit.py     # the same, when a run is cut short, two
+                                          # runs go at once, a folder cannot be written
+                                          # in, or a path has spaces and accents
 bash scripts/bench.sh         # measures latency and quality per model
 ```
 
 The install tests never run the real scripts: they run copies with the pinned
 address, SHA-256 and `/Applications` swapped, and stubs for `pgrep`, `pkill`,
 `open`, `codesign`, `security`, `defaults`, `ioreg` and `mktemp`, so they are
-safe on a Mac whose NeverType is in use. A script that calls one of those by its
-full path, or calls `killall` or `launchctl`, is refused before it is copied.
+safe on a Mac whose NeverType is in use. A script under test may name those only
+by their bare name, and may not change what the bare name finds: before it is
+copied, a script is refused if, outside a comment line, it has the full path of
+one of them anywhere (the one exception is the argument `-T /usr/bin/codesign`
+of `security import` in `build-app.sh`), assigns `PATH`, uses `command -p`,
+`env -i` or a login shell, or calls `killall`, `launchctl` or `osascript`.
 
 Outside version control and rebuildable: `models/` (empty for most people: it is
 where a model brought from another Mac goes, checked against the SHA-256 pinned

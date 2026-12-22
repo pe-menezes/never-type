@@ -7,12 +7,15 @@ served from 127.0.0.1, and /Applications for a temporary folder. Before running,
 it checks that every swap happened and that the commands that would reach the
 real app, the signing keychain or this machine's identity (pgrep, pkill, open,
 codesign, security, defaults, ioreg) resolve to stubs, as does mktemp, so that
-every temporary lands where the test looks. A script that calls one of those by
-its full path, or calls killall or launchctl, is refused before it is copied:
-the PATH would not catch it. The scripts
-run under /bin/bash with only the system folders on the PATH, which is what a
-Mac with the Command Line Tools and nothing else has: /bin/bash there is 3.2,
-where an empty array under `set -u` aborts.
+every temporary lands where the test looks. A script may name those only by
+their bare name and may not change what the bare name finds, since the PATH
+would not catch it otherwise: outside a comment line, a full path to one of
+them anywhere (except the argument `-T /usr/bin/codesign`), an assignment to
+PATH, `command -p`, `env -i`, a login shell, killall, launchctl or osascript
+gets the script refused before it is copied. The scripts run under /bin/bash
+with only the system folders on the PATH, which is what a Mac with the Command
+Line Tools and nothing else has: /bin/bash there is 3.2, where an empty array
+under `set -u` aborts.
 """
 import hashlib
 import http.server
@@ -39,13 +42,24 @@ PINNED_CMAKE_URL = ('https://github.com/Kitware/CMake/releases/download/v4.5.2/'
                     'cmake-4.5.2-macos-universal.tar.gz')
 PINNED_CMAKE_SHA256 = '55d0cc30ab949dfa074a84cce5b90b45554ed035e032cd6470bc8dae09e86778'
 STUBBED = ('pgrep', 'pkill', 'open', 'codesign', 'security', 'defaults', 'ioreg', 'mktemp')
-# A stubbed command in command position, called by its full path: at the start
-# of a line, after `;`, `&`, `|`, `(`, a backquote or a keyword that runs what
-# follows. `-T /usr/bin/codesign` in build-app.sh is an argument and passes.
-FULL_PATH_CALL = re.compile(
-    r'(?:^|[;&|(`]|\b(?:then|do|else|exec|command|env|nohup|sudo|xargs|time)\s)\s*["\']?/[^\s"\']*/(%s)\b'
-    % '|'.join(STUBBED), re.MULTILINE)
-NEVER_CALLED = re.compile(r'\b(killall|launchctl)\b')
+# A script under test names a stubbed command by its bare name only, and does
+# not change what the bare name finds. Telling a call from an argument by the
+# shell's grammar leaves gaps (`if`, `!`, `{ }`, `case`, a variable), so a full
+# path to a stubbed command is refused anywhere outside a comment line. The one
+# exception is the exact argument `-T /usr/bin/codesign` of `security import` in
+# build-app.sh, which names the program allowed to use the key and runs nothing.
+ALLOWED_ARGUMENT = '-T /usr/bin/codesign'
+FULL_PATH = re.compile(r'(?<![\w$}.~-])/(?:[^\s"\'`;&|()<>{}]*/)?(%s)(?![\w.-])' % '|'.join(STUBBED))
+# What makes the bare name find the system's command: a PATH set by the script,
+# `command -p`, `env -i` and a login shell, which reads the profile's PATH.
+LEAVES_THE_STUBS = re.compile(
+    r'(?<![\w$])PATH\+?='
+    r'|\{PATH:?='
+    r'|\bcommand(?:\s+-[A-Za-z]+)*\s+-[A-Za-z]*p'
+    r'|\benv(?:\s+(?:-u\s+\S+|-[A-Za-z]+|\w+=\S*))*\s+(?:-[A-Za-z]*i\b|--ignore-environment\b|-(?=\s|$))'
+    r'|(?<![\w.-])(?:bash|zsh|sh)(?:\s+-[A-Za-z]+)*\s+(?:-[A-Za-z]*l[A-Za-z]*|--login)\b')
+# What reaches the app with no stub in the way.
+NEVER_CALLED = re.compile(r'\b(killall|launchctl|osascript)\b')
 
 
 def reaches_the_system(text):
@@ -54,7 +68,8 @@ def reaches_the_system(text):
     for number, line in enumerate(text.splitlines(), 1):
         if line.lstrip().startswith('#'):
             continue
-        if FULL_PATH_CALL.search(line) or NEVER_CALLED.search(line):
+        code = line.replace(ALLOWED_ARGUMENT, '')
+        if FULL_PATH.search(code) or LEAVES_THE_STUBS.search(code) or NEVER_CALLED.search(code):
             found.append('%d: %s' % (number, line.strip()))
     return found
 
@@ -211,7 +226,9 @@ class ScriptCase(unittest.TestCase):
         self.addCleanup(self.server.close)
         self.addCleanup(self.temp.cleanup)
         log = 'printf "%s\\n" "$(basename "$0") $*" >> "$STUB_LOG"'
-        write_executable(self.stubs / 'pgrep', log + '\n[ -f "$STUB_STATE/running" ] || exit 1\necho 4242')
+        # A PID above macOS's 99999, which no process has: a `kill "$pid"` on
+        # this answer finds nothing to stop on the machine running the tests.
+        write_executable(self.stubs / 'pgrep', log + '\n[ -f "$STUB_STATE/running" ] || exit 1\necho 123456')
         write_executable(self.stubs / 'pkill', log + '\nrm -f "$STUB_STATE/running"')
         write_executable(self.stubs / 'open', log)
         write_executable(self.stubs / 'codesign', log)
@@ -639,7 +656,11 @@ class VerifyInstallTests(ScriptCase):
 
 
 class CopyGuardTests(ScriptCase):
-    """A script that would get past the stubs is refused before it is copied."""
+    """A script that would get past the stubs is refused before it is copied.
+
+    Every case is only copied, never run: the stubs on the PATH do not stop a
+    full-path call or a PATH the script sets for itself.
+    """
 
     def write_source(self, body):
         source = self.root / 'source'
@@ -647,35 +668,99 @@ class CopyGuardTests(ScriptCase):
         (source / 'edited.sh').write_text('#!/bin/bash\nset -euo pipefail\n' + body + '\n')
         return source
 
-    def test_a_full_path_call_or_killall_or_launchctl_is_refused(self):
-        cases = {
-            'pkill by path': '/usr/bin/pkill -x NeverType || true',
-            'pgrep by path in a substitution': 'pid="$(/usr/bin/pgrep -x NeverType)"',
-            'open by path after ||': 'true || /usr/bin/open -a NeverType',
-            'quoted path': '"/usr/bin/security" lock-keychain',
-            'after then': 'if true; then /usr/sbin/ioreg -l; fi',
-            'defaults by path': '/usr/bin/defaults read com.nevertype.app',
-            'mktemp by path': 'tmp="$(/usr/bin/mktemp -d)"',
-            'codesign by path': '/usr/bin/codesign --verify x.app',
-            'killall': 'killall NeverType',
-            'launchctl': 'launchctl kickstart gui/501/com.nevertype.app',
-        }
+    def assert_refused(self, cases):
         for name, line in cases.items():
-            with self.subTest(name=name):
+            with self.subTest(shape=name):
                 source = self.write_source(line)
                 with self.assertRaises(AssertionError) as caught:
                     self.copy('edited.sh', source=source)
-                self.assertIn(line, str(caught.exception))
+                self.assertIn(line.splitlines()[0], str(caught.exception))
                 self.assertFalse((self.repo / 'scripts/edited.sh').exists())
 
-    def test_a_path_as_an_argument_or_in_a_comment_is_copied(self):
+    def test_a_stubbed_command_by_its_full_path_is_refused_wherever_it_sits(self):
+        self.assert_refused({
+            'pkill': '/usr/bin/pkill -x NeverType || true',
+            'pgrep in a substitution': 'pid="$(/usr/bin/pgrep -x NeverType)"',
+            'open after ||': 'true || /usr/bin/open -a NeverType',
+            'quoted': '"/usr/bin/security" lock-keychain',
+            'after then': 'if true; then /usr/sbin/ioreg -l; fi',
+            'defaults': '/usr/bin/defaults read com.nevertype.app',
+            'mktemp': 'tmp="$(/usr/bin/mktemp -d)"',
+            'codesign': '/usr/bin/codesign --verify x.app',
+            # install.sh asks pgrep, then quits with pkill and waits: the same
+            # steps written with pkill's own exit status, by full path.
+            'if': 'if /usr/bin/pkill -x NeverType; then sleep 1; fi',
+            'if !': 'if ! /usr/bin/pkill -x NeverType; then echo "nothing to quit"; fi',
+            'elif': 'if false; then :; elif /usr/bin/pkill -x NeverType; then :; fi',
+            'while': 'while /usr/bin/pgrep -x NeverType >/dev/null; do /bin/sleep 0.2; done',
+            'until': 'until ! /usr/bin/pgrep -x NeverType >/dev/null; do /bin/sleep 0.2; done',
+            'group': 'pgrep -x NeverType >/dev/null && { /usr/bin/pkill -x NeverType; sleep 1; }',
+            'case': 'case "$1" in quit) /usr/bin/pkill -x NeverType ;; esac',
+            'environment prefix': 'LC_ALL=C /usr/bin/pkill -x NeverType',
+            'in a variable': 'quit=/usr/bin/pkill; "$quit" -x NeverType',
+            'after a codesign argument': 'security import id.p12 -T /usr/bin/codesign; /usr/bin/open x.app',
+            'codesign with -T after it': '/usr/bin/codesign -T x',
+        })
+
+    def test_a_script_that_changes_or_leaves_the_path_is_refused(self):
+        # The system PATH is what these scripts are meant to run under, and a
+        # script that sets it for itself finds the real pkill, open and security.
+        self.assert_refused({
+            'assignment': 'PATH=/usr/bin:/bin:/usr/sbin:/sbin\npkill -x NeverType || true',
+            'export': 'export PATH="/usr/bin:/bin:/usr/sbin:/sbin"\npkill -x NeverType || true',
+            'append': 'PATH+=:/usr/bin',
+            'local': 'local PATH=/usr/bin',
+            'prefix of one command': 'PATH=/usr/bin pkill -x NeverType',
+            'env with a PATH': 'env PATH=/usr/bin pkill -x NeverType',
+            'command -p': 'command -p pkill -x NeverType',
+            'command -p after -v': 'command -v -p pkill',
+            'env -i': 'env -i /bin/bash -c "pkill -x NeverType"',
+            'env -i with another option': 'env -u LANG -i pkill -x NeverType',
+            'bash -l': 'bash -l -c "pkill -x NeverType"',
+            'bash -lc': '/bin/bash -lc "pkill -x NeverType"',
+            'bash --login': 'bash --login -c "pkill -x NeverType"',
+            'zsh -l': 'zsh -l -c "pkill -x NeverType"',
+        })
+
+    def test_what_reaches_the_app_with_no_stub_is_refused(self):
+        self.assert_refused({
+            'killall': 'killall NeverType',
+            'launchctl': 'launchctl kickstart gui/501/com.nevertype.app',
+            'osascript': 'osascript -e "quit app NeverType"',
+        })
+
+    def test_a_comment_the_codesign_argument_openssl_and_the_bare_name_are_copied(self):
         source = self.write_source(
             '# pkill -x NeverType would quit the app; killall too\n'
+            '# /usr/bin/pkill, PATH=/usr/bin, command -p, env -i, bash -l, launchctl\n'
+            '  # osascript would ask the app to quit\n'
             'security import id.p12 -k k -T /usr/bin/codesign\n'
             '/usr/bin/openssl version\n'
+            'echo "put cmake on the PATH" >&2\n'
+            'SYSTEM_PATH=/usr/bin\n'
+            'dir="$HOME/open"\n'
             'pkill -x NeverType || true')
         self.copy('edited.sh', source=source)
         self.assertTrue((self.repo / 'scripts/edited.sh').exists())
+
+    def test_every_shell_script_in_scripts_is_copied(self):
+        names = sorted(p.name for p in SCRIPTS.glob('*.sh'))
+        self.assertTrue(names)
+        for name in names:
+            with self.subTest(script=name):
+                self.copy(name)
+
+    def test_the_pgrep_stub_answers_a_pid_no_process_can_have(self):
+        # macOS hands out PIDs up to 99999: a `kill "$pid"` written in good
+        # faith on what the stub answers must find no process.
+        (self.state / 'running').write_text('')
+        result = subprocess.run([str(self.stubs / 'pgrep'), '-x', 'NeverType'], env=self.env,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        pid = int(result.stdout.strip())
+        self.assertGreater(pid, 99999)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
 
 
 if __name__ == '__main__':

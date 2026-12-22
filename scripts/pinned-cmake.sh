@@ -48,11 +48,11 @@ locate_cmake() {
   archive="$cache/$CMAKE_ARCHIVE"
   if ! cmake_package_checks_out "$archive"; then
     if [ -e "$archive" ]; then
-      printf '  !  %s does not match its sha256; downloading it again\n' "$archive" >&2
       if ! rm -f "$archive" 2>/dev/null || [ -e "$archive" ]; then
-        CMAKE_ERROR="$archive does not match its sha256 and could not be deleted. Nothing was run from it: delete $archive and run again"
+        CMAKE_ERROR="$archive does not match its sha256 and could not be deleted. Nothing was run from it. Make $cache writable for you, then delete $archive"
         return 1
       fi
+      printf '  !  %s does not match its sha256; downloading it again\n' "$archive" >&2
     fi
     mkdir -p "$cache" 2>/dev/null && [ -w "$cache" ] \
       || { CMAKE_ERROR="cannot write in $cache, where the cmake package is kept. Nothing was downloaded"; return 1; }
