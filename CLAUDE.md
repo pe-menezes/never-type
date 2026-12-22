@@ -71,7 +71,8 @@ After that:
 ```bash
 swift build && swift test     # swift-testing
 bash scripts/install.sh       # the one install command: builds, gets the model,
-                              # installs into /Applications and opens the app
+                              # installs into /Applications (~/Applications when
+                              # /Applications is not writable) and opens the app
 python3 scripts/test-install-scripts.py   # the install scripts, against 127.0.0.1
 python3 scripts/test-install-audit.py     # the same, when a run is cut short, two
                                           # runs go at once, a folder cannot be written
@@ -80,14 +81,26 @@ bash scripts/bench.sh         # measures latency and quality per model
 ```
 
 The install tests never run the real scripts: they run copies with the pinned
-address, SHA-256 and `/Applications` swapped, and stubs for `pgrep`, `pkill`,
-`open`, `codesign`, `security`, `defaults`, `ioreg` and `mktemp`, so they are
-safe on a Mac whose NeverType is in use. A script under test may name those only
-by their bare name, and may not change what the bare name finds: before it is
-copied, a script is refused if, outside a comment line, it has the full path of
-one of them anywhere (the one exception is the argument `-T /usr/bin/codesign`
-of `security import` in `build-app.sh`), assigns `PATH`, uses `command -p`,
-`env -i` or a login shell, or calls `killall`, `launchctl` or `osascript`.
+address, SHA-256 and `/Applications` swapped, a temporary HOME (so
+`~/Applications` is temporary too), and stubs for `pgrep`, `pkill`, `open`,
+`codesign`, `security`, `defaults`, `ioreg` and `mktemp`, so they are safe on a
+Mac whose NeverType is in use. `rm`, `cp`, `mkdir` and `mv` go through a guard
+that refuses any path outside the test's folder, and any path with `..` as a
+part. The guard covers those four and nothing else: the `tar` extraction in
+`pinned-cmake.sh` writes past it, into a folder made by the `mktemp` stub under
+the test's `TMPDIR`. A script under test may name any of these only by its
+bare name, and may not change what the bare name finds: before it is copied, a
+script is refused if, outside a comment line, it has the full path of one of
+them anywhere (the one exception is the argument
+`-T /usr/bin/codesign` of `security import` in `build-app.sh`), assigns `PATH`,
+uses `command -p`, `env -i` or a login shell, or calls `killall`, `launchctl` or
+`osascript`.
+
+Where the app lives, `/Applications` or `~/Applications`, is answered in one
+place, `scripts/app-location.sh`, which `install.sh`, `verify-install.sh` and
+`update.sh` all read. An installed app is replaced in its own folder and never
+moved, or not at all when this user cannot write in it or in its folder, and no
+script deletes a second copy: Accessibility belongs to the app in that place.
 
 Outside version control and rebuildable: `models/` (empty for most people: it is
 where a model brought from another Mac goes, checked against the SHA-256 pinned

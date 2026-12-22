@@ -3,25 +3,30 @@
 
 Each test copies the scripts it runs into a temporary repository and swaps, in
 the copy only, the pinned address and sha256 for those of a small fixture
-served from 127.0.0.1, and /Applications for a temporary folder. Before running,
+served from 127.0.0.1, and /Applications for a temporary folder (HOME is
+temporary too, so ~/Applications already is). Before running,
 it checks that every swap happened and that the commands that would reach the
 real app, the signing keychain or this machine's identity (pgrep, pkill, open,
 codesign, security, defaults, ioreg) resolve to stubs, as does mktemp, so that
-every temporary lands where the test looks. A script may name those only by
-their bare name and may not change what the bare name finds, since the PATH
-would not catch it otherwise: outside a comment line, a full path to one of
-them anywhere (except the argument `-T /usr/bin/codesign`), an assignment to
-PATH, `command -p`, `env -i`, a login shell, killall, launchctl or osascript
-gets the script refused before it is copied. The scripts run under /bin/bash
-with only the system folders on the PATH, which is what a Mac with the Command
-Line Tools and nothing else has: /bin/bash there is 3.2, where an empty array
-under `set -u` aborts.
+every temporary lands where the test looks. rm, cp, mkdir and mv go through a
+guard that refuses any path outside the test's folder, or with `..` as a part,
+and the test fails naming it. A script may name any of these only by its bare
+name and may not change what the bare name finds, since the PATH would not
+catch it otherwise: outside a comment line, a full path to one of them anywhere
+(except the argument `-T /usr/bin/codesign`), an assignment to PATH,
+`command -p`, `env -i`, a login shell, killall, launchctl or osascript gets the
+script refused before it is copied. The scripts run under /bin/bash with only
+the system folders on the PATH, which is what a Mac with the Command Line Tools
+and nothing else has: /bin/bash there is 3.2, where an empty array under
+`set -u` aborts.
 """
 import hashlib
 import http.server
 import io
 import os
 from pathlib import Path
+import plistlib
+import pwd
 import re
 import shutil
 import socket
@@ -42,14 +47,24 @@ PINNED_CMAKE_URL = ('https://github.com/Kitware/CMake/releases/download/v4.5.2/'
                     'cmake-4.5.2-macos-universal.tar.gz')
 PINNED_CMAKE_SHA256 = '55d0cc30ab949dfa074a84cce5b90b45554ed035e032cd6470bc8dae09e86778'
 STUBBED = ('pgrep', 'pkill', 'open', 'codesign', 'security', 'defaults', 'ioreg', 'mktemp')
-# A script under test names a stubbed command by its bare name only, and does
-# not change what the bare name finds. Telling a call from an argument by the
-# shell's grammar leaves gaps (`if`, `!`, `{ }`, `case`, a variable), so a full
-# path to a stubbed command is refused anywhere outside a comment line. The one
+# The commands that delete, copy, create or move. Each goes through a guard
+# that refuses a path outside the test's folder, or one with `..` as a part,
+# before running the real one, so a script that finds the person's folder by
+# something other than HOME still cannot reach the real app through these
+# four. Other commands write by their own means and are not guarded: the
+# `tar -x` of pinned-cmake.sh extracts into a folder made by mktemp, which the
+# stub puts under the test's TMPDIR.
+GUARDED = ('rm', 'cp', 'mkdir', 'mv')
+LOCATION_LIBRARY = 'app-location.sh'
+# A script under test names a stubbed or guarded command by its bare name only,
+# and does not change what the bare name finds. Telling a call from an argument
+# by the shell's grammar leaves gaps (`if`, `!`, `{ }`, `case`, a variable), so a
+# full path to one of them is refused anywhere outside a comment line. The one
 # exception is the exact argument `-T /usr/bin/codesign` of `security import` in
 # build-app.sh, which names the program allowed to use the key and runs nothing.
 ALLOWED_ARGUMENT = '-T /usr/bin/codesign'
-FULL_PATH = re.compile(r'(?<![\w$}.~-])/(?:[^\s"\'`;&|()<>{}]*/)?(%s)(?![\w.-])' % '|'.join(STUBBED))
+FULL_PATH = re.compile(r'(?<![\w$}.~-])/(?:[^\s"\'`;&|()<>{}]*/)?(%s)(?![\w.-])'
+                       % '|'.join(STUBBED + GUARDED))
 # What makes the bare name find the system's command: a PATH set by the script,
 # `command -p`, `env -i` and a login shell, which reads the profile's PATH.
 LEAVES_THE_STUBS = re.compile(
@@ -60,6 +75,48 @@ LEAVES_THE_STUBS = re.compile(
     r'|(?<![\w.-])(?:bash|zsh|sh)(?:\s+-[A-Za-z]+)*\s+(?:-[A-Za-z]*l[A-Za-z]*|--login)\b')
 # What reaches the app with no stub in the way.
 NEVER_CALLED = re.compile(r'\b(killall|launchctl|osascript)\b')
+# The guard in front of rm, cp, mkdir and mv. A path outside TEST_ROOT, given
+# whole or relative to the current folder, or one with `..` as a part, which
+# can lead out of TEST_ROOT from under it, is written to the log as
+# `outside <command> <path>` and refused; ScriptCase fails the test on that
+# line. A test can make a call fail on purpose: STUB_STATE/<command>.rule holds
+# a glob for the first argument that is not an option, the source of a cp or a
+# mv, and on the second line `fail`, or a signal sent to the whole process
+# group, which only a script started in a session of its own may use.
+GUARD = '''name="$(basename "$0")"
+for arg in "$@"; do
+  case "$arg" in
+    -*) continue ;;
+    /*) path="$arg" ;;
+    *) path="$PWD/$arg" ;;
+  esac
+  case "$path" in
+    */../*|*/..) ;;
+    "$TEST_ROOT"/*) continue ;;
+  esac
+  printf "outside %s %s\\n" "$name" "$path" >> "$STUB_LOG"
+  echo "test guard: $name refused $path, outside the test folder" >&2
+  exit 97
+done
+rule="$STUB_STATE/$name.rule"
+if [ -f "$rule" ]; then
+  { IFS= read -r pattern; IFS= read -r action; } < "$rule"
+  for arg in "$@"; do
+    case "$arg" in -*) continue ;; esac
+    case "$arg" in
+      $pattern)
+        printf "made to fail: %s %s\\n" "$name" "$arg" >> "$STUB_LOG"
+        if [ "$action" = fail ]; then
+          echo "$name: $arg: Input/output error" >&2
+          exit 1
+        fi
+        kill -s "$action" 0
+        exit 1 ;;
+    esac
+    break
+  done
+fi
+exec /bin/"$name" "$@"'''
 
 
 def reaches_the_system(text):
@@ -81,6 +138,8 @@ HTML_PAGE = b'<!doctype html><html><body>Access denied by your network policy</b
 # The app's own check: magic in hex and a 400 MB floor (ModelStore in
 # Transcriber.swift). A sparse file passes it without writing 450 MB.
 ACCEPTED_BYTES = 450 * 1048576
+# The user running the tests, which `id -un` answers inside a script too.
+ME = pwd.getpwuid(os.getuid()).pw_name
 
 
 def cmake_archive(with_program=True):
@@ -179,6 +238,21 @@ def last_error(out):
     return out[starts[-1]:]
 
 
+# /Applications as a folder of its own, and not the end of $HOME/Applications
+# or ~/Applications: those already point into the temporary HOME, and swapping
+# them too would leave the copy with no user folder at all.
+SYSTEM_APPLICATIONS = re.compile(r'(?<![A-Za-z0-9_~}])/Applications')
+
+
+def swap_system_applications(path, folder):
+    text = path.read_text()
+    count = len(SYSTEM_APPLICATIONS.findall(text))
+    text = SYSTEM_APPLICATIONS.sub(lambda _: str(folder), text)
+    assert not SYSTEM_APPLICATIONS.findall(text), '%s: /Applications left after the swap' % path.name
+    path.write_text(text)
+    return count
+
+
 def swap(path, old, new):
     text = path.read_text()
     count = text.count(old)
@@ -214,6 +288,8 @@ class ScriptCase(unittest.TestCase):
         self.tmpdir.mkdir()
         self.apps = self.root / 'apps-folder'
         self.apps.mkdir()
+        # Not created: on a Mac it exists only once someone makes it.
+        self.user_apps = self.home / 'Applications'
         self.state = self.root / 'state'
         self.state.mkdir()
         self.log = self.root / 'stub.log'
@@ -242,8 +318,13 @@ esac''')
         # Mac's password would land in the log and in a failure message.
         write_executable(self.stubs / 'ioreg',
                          'echo \'    "IOPlatformUUID" = "00000000-0000-4000-8000-000000000000"\'')
-        # update.sh reads the installed app's plist.
-        write_executable(self.stubs / 'defaults', 'exit 1')
+        # update.sh reads the version of the installed app with
+        # `defaults read <plist> <key>`. The stand-in answers from that file,
+        # which is in the test's folder, and from nothing else.
+        write_executable(self.stubs / 'defaults', '''
+[ "$#" -eq 3 ] && [ "$1" = read ] || exit 1
+case "$2" in "$TEST_ROOT"/*) ;; *) exit 1 ;; esac
+exec /usr/bin/plutil -extract "$3" raw -o - "$2"''')
         # On macOS `mktemp -d` with no template ignores TMPDIR (measured
         # 2026-12-22: `env TMPDIR=<folder>/ mktemp -d` answered
         # /var/folders/.../T/tmp.XXXX), so the extracted cmake and the
@@ -253,6 +334,9 @@ if [ "$#" -eq 1 ] && [ "$1" = -d ]; then
   exec /usr/bin/mktemp -d "${TMPDIR%/}/tmp.XXXXXXXXXX"
 fi
 exec /usr/bin/mktemp "$@"''')
+        for name in GUARDED:
+            write_executable(self.stubs / name, GUARD)
+        self.addCleanup(self.assert_stayed_inside)
         self.env = {
             'HOME': str(self.home),
             'TMPDIR': str(self.tmpdir) + '/',
@@ -260,6 +344,7 @@ exec /usr/bin/mktemp "$@"''')
             'STUB_LOG': str(self.log),
             'STUB_STATE': str(self.state),
             'LANG': 'en_US.UTF-8',
+            'TEST_ROOT': str(self.root),
         }
 
     def copy(self, name, source=SCRIPTS):
@@ -277,22 +362,117 @@ exec /usr/bin/mktemp "$@"''')
         return target
 
     def copy_with_applications(self, name):
+        """The script and the library that says where the app lives, both with
+        /Applications swapped for the test folder."""
         target = self.copy(name)
-        swap(target, '/Applications', str(self.apps))
-        self.assertIn(str(self.apps), target.read_text())
+        swap_system_applications(target, self.apps)
+        library = self.copy(LOCATION_LIBRARY)
+        # The one line every script reads the system folder from.
+        self.assertGreaterEqual(swap_system_applications(library, self.apps), 1)
+        self.assertIn('SYSTEM_APPLICATIONS="%s"' % self.apps, library.read_text())
         return target
+
+    def bundle(self, folder, marker='old', commit=None):
+        """An installed NeverType.app with the files verify-install.sh reads."""
+        contents = folder / 'NeverType.app/Contents'
+        (contents / 'Resources').mkdir(parents=True)
+        (contents / 'marker').write_text(marker + '\n')
+        (contents / 'Resources/ggml-silero-v6.2.0.bin').write_bytes(b'lmgg' + b'\0' * 900 * 1024)
+        if commit is not None:
+            with open(contents / 'Info.plist', 'wb') as handle:
+                plistlib.dump({'NeverTypeCommit': commit}, handle)
+        return folder / 'NeverType.app'
+
+    def marker(self, folder):
+        return (folder / 'NeverType.app/Contents/marker').read_text().strip()
+
+    def read_only(self, folder):
+        """The folder loses write permission, as /Applications does for a user
+        who is not an administrator, and gets it back at the end."""
+        folder.chmod(0o555)
+        self.addCleanup(folder.chmod, 0o755)
+        self.assertFalse(os.access(folder, os.W_OK), 'the folder still accepts writing')
+
+    def owned_by(self, name):
+        """stat answers `name` as the owner of every file, as for an app
+        another account of the Mac installed, and runs the real stat for
+        everything else."""
+        write_executable(self.stubs / 'stat', '''
+if [ "$#" -eq 2 ] && [ "$1" = "-f%Su" ]; then
+  echo "''' + name + '''"
+  exit 0
+fi
+exec /usr/bin/stat "$@"''')
+
+    def stub_build_app(self):
+        # The real build-app.sh touches the signing keychain; this one only
+        # leaves a bundle where install.sh expects it.
+        write_executable(self.repo / 'scripts/build-app.sh', '''
+printf "%s\\n" "build-app.sh" >> "$STUB_LOG"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+mkdir -p "$root/build/NeverType.app/Contents"
+echo new > "$root/build/NeverType.app/Contents/marker"''')
 
     def check_stubs(self):
         resolved = subprocess.run(
-            [BASH, '-c', 'for c in "$@"; do command -v "$c"; done', 'probe', *STUBBED],
+            [BASH, '-c', 'for c in "$@"; do command -v "$c"; done', 'probe', *STUBBED, *GUARDED],
             env=self.env, capture_output=True, text=True).stdout.split()
-        self.assertEqual(resolved, [str(self.stubs / c) for c in STUBBED],
+        self.assertEqual(resolved, [str(self.stubs / c) for c in STUBBED + GUARDED],
                          'a command would reach the real system')
+
+    def assert_stayed_inside(self):
+        """No rm, cp, mkdir or mv was given a path outside the test's folder."""
+        outside = [line for line in self.log.read_text().splitlines() if line.startswith('outside ')]
+        self.assertEqual(outside, [], 'a command was refused a path outside %s' % self.root)
+
+    def assert_cannot_replace(self, error, app, reason, place, owner=ME, other=None):
+        """The stop for an installed app this user cannot replace: what it is,
+        that nothing changed, and the three ways out, in that order. `reason`
+        is the folder that refuses writing, or None when the app refuses it;
+        `place` is where install.sh installs once the app is removed."""
+        if reason is None:
+            why = 'this user cannot write in it, and it belongs to %s.' % owner
+        else:
+            why = 'this user cannot write in %s.' % reason
+        lines = [
+            'NeverType is installed at %s, and this user cannot replace it: %s' % (app, why),
+            'Nothing was changed: the app that was installed, running or not, is as it was.',
+        ]
+        if other is not None:
+            lines.append('A second copy is at %s;' % other)
+        lines += ['What can be done:',
+                  '- Use the version that is there: this user needs only the model, and',
+                  'bash scripts/fetch-model.sh gets it.']
+        if owner != ME:
+            lines.append('- Update it from the account it belongs to, %s.' % owner)
+        lines += ['- Install a new one: someone who administers this Mac removes %s; then' % app,
+                  'bash scripts/install.sh installs into %s' % place]
+        said = [re.sub(r'^error: ', '', line.strip()) for line in error.splitlines()]
+        at = -1
+        for line in lines:
+            found = [i for i, s in enumerate(said) if s.startswith(line)]
+            self.assertTrue(found, 'missing %r in:\n%s' % (line, error))
+            self.assertGreater(found[0], at, 'out of order: %r in:\n%s' % (line, error))
+            at = found[0]
+        if owner == ME:
+            self.assertNotIn('Update it from the account', error)
+        if other is None:
+            self.assertNotIn('second copy', error)
+        no_admin = 'which needs no administrator' in error
+        self.assertEqual(no_admin, place != self.apps, error)
+
+    def make_fail(self, command, pattern, action='fail'):
+        """The guarded command fails, or sends `action` as a signal to its
+        process group, when its first argument that is not an option matches
+        the glob `pattern`."""
+        self.assertIn(command, GUARDED)
+        (self.state / ('%s.rule' % command)).write_text('%s\n%s\n' % (pattern, action))
 
     def run_script(self, name, *args):
         self.check_stubs()
         result = subprocess.run([BASH, str(self.repo / 'scripts' / name), *args], env=self.env,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.assert_stayed_inside()
         return result.returncode, re.sub(r'\x1b\[[0-9;]*m', '', result.stdout)
 
     def stub_calls(self, command):
@@ -408,13 +588,7 @@ class InstallTests(ScriptCase):
     def setUp(self):
         super().setUp()
         self.copy_with_applications('install.sh')
-        # The real build-app.sh touches the signing keychain; this one only
-        # leaves a bundle where install.sh expects it.
-        write_executable(self.repo / 'scripts/build-app.sh', '''
-printf "%s\\n" "build-app.sh" >> "$STUB_LOG"
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-mkdir -p "$root/build/NeverType.app/Contents"
-echo new > "$root/build/NeverType.app/Contents/marker"''')
+        self.stub_build_app()
         installed = self.apps / 'NeverType.app/Contents'
         installed.mkdir(parents=True)
         (installed / 'marker').write_text('old\n')
@@ -687,6 +861,8 @@ class CopyGuardTests(ScriptCase):
             'defaults': '/usr/bin/defaults read com.nevertype.app',
             'mktemp': 'tmp="$(/usr/bin/mktemp -d)"',
             'codesign': '/usr/bin/codesign --verify x.app',
+            'rm': 'rm_target=x; /bin/rm -rf "$rm_target"',
+            'mv after &&': 'true && /bin/mv a b',
             # install.sh asks pgrep, then quits with pkill and waits: the same
             # steps written with pkill's own exit status, by full path.
             'if': 'if /usr/bin/pkill -x NeverType; then sleep 1; fi',
@@ -761,6 +937,744 @@ class CopyGuardTests(ScriptCase):
         self.assertGreater(pid, 99999)
         with self.assertRaises(ProcessLookupError):
             os.kill(pid, 0)
+
+
+class PathGuardTests(ScriptCase):
+    """rm, cp, mkdir and mv refuse a path outside the test's folder, and the
+    test that ran the script fails naming it."""
+
+    def setUp(self):
+        super().setUp()
+        # A folder outside the test's own, standing in for the person's real
+        # ~/Applications that a script reached by some other way than HOME.
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        self.outside = Path(outside.name).resolve()
+        (self.outside / 'NeverType.app').mkdir()
+
+    def test_a_path_outside_the_test_folder_is_refused_and_named(self):
+        cases = {
+            'rm': 'rm -rf "%s/NeverType.app"',
+            'cp': 'cp -R "$HOME" "%s/copy"',
+            'mkdir': 'mkdir -p "%s/made"',
+            'mv': 'mv "%s/NeverType.app" "$HOME/moved"',
+        }
+        for command, line in cases.items():
+            with self.subTest(command=command):
+                self.log.write_text('')
+                write_executable(self.repo / 'scripts/edited.sh', line % self.outside)
+                with self.assertRaises(AssertionError) as caught:
+                    self.run_script('edited.sh')
+                self.assertIn('outside %s %s/' % (command, self.outside), str(caught.exception))
+                self.assertEqual(self.leftovers(self.outside), ['NeverType.app'])
+                self.log.write_text('')
+
+    def test_a_relative_path_counts_from_the_current_folder(self):
+        write_executable(self.repo / 'scripts/edited.sh', 'cd "%s"\nrm -rf NeverType.app' % self.outside)
+        with self.assertRaises(AssertionError) as caught:
+            self.run_script('edited.sh')
+        self.assertIn('outside rm %s/NeverType.app' % self.outside, str(caught.exception))
+        self.assertEqual(self.leftovers(self.outside), ['NeverType.app'])
+        self.log.write_text('')
+
+    def test_a_path_with_dot_dot_in_the_middle_or_at_the_end_is_refused(self):
+        """Written under the test's folder, `..` can still lead out of it, so
+        a path with `..` as a part is refused wherever the part is."""
+        escape = os.path.relpath(self.outside, self.home)
+        cases = {
+            'rm': ('rm -rf "$HOME/%s/NeverType.app"' % escape, '%s/%s/NeverType.app' % (self.home, escape)),
+            'mv': ('mv "$HOME/%s/NeverType.app" "$HOME/moved"' % escape,
+                   '%s/%s/NeverType.app' % (self.home, escape)),
+            'cp': ('cp -R "$HOME/%s/NeverType.app" "$HOME/copied"' % escape,
+                   '%s/%s/NeverType.app' % (self.home, escape)),
+            'mkdir': ('mkdir -p "$HOME/made/.."', '%s/made/..' % self.home),
+        }
+        for command, (line, path) in cases.items():
+            with self.subTest(command=command):
+                self.log.write_text('')
+                write_executable(self.repo / 'scripts/edited.sh', line)
+                with self.assertRaises(AssertionError) as caught:
+                    self.run_script('edited.sh')
+                self.assertIn('outside %s %s' % (command, path), str(caught.exception))
+                self.assertEqual(self.leftovers(self.outside), ['NeverType.app'])
+                self.assertEqual(self.leftovers(self.home), [], 'the command ran')
+                self.log.write_text('')
+
+    def test_a_path_inside_the_test_folder_runs_the_real_command(self):
+        write_executable(self.repo / 'scripts/edited.sh',
+                         'mkdir -p "$HOME/a"\ncp -R "$HOME/a" "$HOME/b"\nmv "$HOME/b" "$HOME/c"\nrm -rf "$HOME/a"')
+        code, out = self.run_script('edited.sh')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.leftovers(self.home), ['c'])
+
+
+def absolute_bundle_paths(out):
+    """Every absolute path to a NeverType.app a script printed."""
+    return [m.rstrip('.,;:') for m in re.findall(r'(/\S*?NeverType\.app)', out)]
+
+
+class AppLocationTests(ScriptCase):
+    """scripts/app-location.sh: the table in its comments, one subtest per row."""
+
+    # (in /Applications, in ~/Applications, /Applications writable,
+    #  ~/Applications writable, the app writable):
+    #   (status, where APP_PATH points, APP_INSTALLED, second copy,
+    #    what refuses writing, where install.sh installs once the app is removed)
+    #
+    # "The app writable" is about the copy APP_PATH points to. With no app
+    # installed only that row's folders count. A ~/Applications not writable
+    # with no app in it is an empty folder without write permission; a writable
+    # one with no app in it does not exist.
+    TABLE = {
+        (True, False, True, True, True): (0, 'system', 'yes', None, None, None),
+        (True, False, True, True, False): (1, 'system', 'yes', None, 'app', 'system'),
+        (True, False, True, False, True): (0, 'system', 'yes', None, None, None),
+        (True, False, True, False, False): (1, 'system', 'yes', None, 'app', 'system'),
+        (True, False, False, True, True): (1, 'system', 'yes', None, 'system', 'user'),
+        (True, False, False, True, False): (1, 'system', 'yes', None, 'system', 'user'),
+        (True, False, False, False, True): (1, 'system', 'yes', None, 'system', 'user'),
+        (True, False, False, False, False): (1, 'system', 'yes', None, 'system', 'user'),
+        (False, True, True, True, True): (0, 'user', 'yes', None, None, None),
+        (False, True, True, True, False): (1, 'user', 'yes', None, 'app', 'system'),
+        (False, True, True, False, True): (1, 'user', 'yes', None, 'user', 'system'),
+        (False, True, True, False, False): (1, 'user', 'yes', None, 'user', 'system'),
+        (False, True, False, True, True): (0, 'user', 'yes', None, None, None),
+        (False, True, False, True, False): (1, 'user', 'yes', None, 'app', 'user'),
+        (False, True, False, False, True): (1, 'user', 'yes', None, 'user', 'user'),
+        (False, True, False, False, False): (1, 'user', 'yes', None, 'user', 'user'),
+        (True, True, True, True, True): (0, 'system', 'yes', 'user', None, None),
+        (True, True, True, True, False): (1, 'system', 'yes', 'user', 'app', 'user'),
+        (True, True, True, False, True): (0, 'system', 'yes', 'user', None, None),
+        (True, True, True, False, False): (1, 'system', 'yes', 'user', 'app', 'user'),
+        (True, True, False, True, True): (1, 'system', 'yes', 'user', 'system', 'user'),
+        (True, True, False, True, False): (1, 'system', 'yes', 'user', 'system', 'user'),
+        (True, True, False, False, True): (1, 'system', 'yes', 'user', 'system', 'user'),
+        (True, True, False, False, False): (1, 'system', 'yes', 'user', 'system', 'user'),
+        (False, False, True, True, True): (0, 'system', 'no', None, None, None),
+        (False, False, True, False, True): (0, 'system', 'no', None, None, None),
+        (False, False, False, True, True): (0, 'user', 'no', None, None, None),
+        (False, False, False, False, True): (0, 'user', 'no', None, None, None),
+    }
+
+    def setUp(self):
+        super().setUp()
+        self.copy_with_applications(LOCATION_LIBRARY)
+
+    def decide(self):
+        code = ('source "$1"; rc=0; locate_app || rc=$?; '
+                'printf "rc=%s\\npath=%s\\nfolder=%s\\ninstalled=%s\\nother=%s\\nerror=%s\\n" '
+                '"$rc" "$APP_PATH" "$APP_FOLDER" "$APP_INSTALLED" "$APP_OTHER_COPY" "$APP_ERROR"')
+        result = subprocess.run([BASH, '-euo', 'pipefail', '-c', code, 'test',
+                                 str(self.repo / 'scripts' / LOCATION_LIBRARY)],
+                                env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        head, _, error = result.stdout.partition('error=')
+        values = dict(line.split('=', 1) for line in head.splitlines())
+        values['error'] = error
+        return values
+
+    def tree(self):
+        return sorted(str(p.relative_to(self.root)) for p in self.root.rglob('*'))
+
+    def reset(self):
+        """Back to no app and no ~/Applications, every folder writable."""
+        for path in (self.apps, self.user_apps):
+            app = path / 'NeverType.app'
+            for folder in (path, app):
+                if folder.exists():
+                    folder.chmod(0o755)
+            if app.exists():
+                shutil.rmtree(app)
+        if self.user_apps.exists():
+            self.user_apps.rmdir()
+
+    def test_every_row_of_the_table(self):
+        folders = {'system': self.apps, 'user': self.user_apps}
+        self.addCleanup(self.reset)
+        for key, (rc, where, installed, other, refuses, place) in self.TABLE.items():
+            in_system, in_user, system_writable, user_writable, app_writable = key
+            with self.subTest(in_system=in_system, in_user=in_user, system_writable=system_writable,
+                              user_writable=user_writable, app_writable=app_writable):
+                self.reset()
+                if in_system:
+                    self.bundle(self.apps)
+                if in_user:
+                    self.bundle(self.user_apps)
+                # reset() gives write back; read_only() would leave a cleanup
+                # for a folder the next row deletes.
+                locked = []
+                if not app_writable:
+                    locked.append(folders[where] / 'NeverType.app')
+                if not user_writable:
+                    self.user_apps.mkdir(exist_ok=True)
+                    locked.append(self.user_apps)
+                if not system_writable:
+                    locked.append(self.apps)
+                for folder in locked:
+                    folder.chmod(0o555)
+                    self.assertFalse(os.access(folder, os.W_OK), folder)
+                before = self.tree()
+                got = self.decide()
+                self.assertEqual(self.tree(), before, 'deciding moved, created or deleted something')
+                self.assertEqual(got['rc'], str(rc), got)
+                app = folders[where] / 'NeverType.app'
+                self.assertEqual(got['path'], str(app), got)
+                self.assertEqual(got['folder'], str(folders[where]), got)
+                self.assertEqual(got['installed'], installed, got)
+                expected_other = None if other is None else folders[other] / 'NeverType.app'
+                self.assertEqual(got['other'], '' if other is None else str(expected_other), got)
+                if rc == 1:
+                    self.assert_cannot_replace(got['error'], app, None if refuses == 'app' else folders[refuses],
+                                               folders[place], other=expected_other)
+                else:
+                    self.assertEqual(got['error'].strip(), '', got)
+
+    def test_the_owner_of_an_app_of_another_account_is_named_with_a_way_out(self):
+        """An app another account of the Mac installed: its owner is in the
+        reason when the app refuses writing, and the way out through that
+        account is there whichever refuses."""
+        self.owned_by('someone-else')
+        app = self.bundle(self.apps)
+        self.read_only(app)
+        got = self.decide()
+        self.assertEqual(got['rc'], '1', got)
+        self.assert_cannot_replace(got['error'], app, None, self.apps, owner='someone-else')
+        app.chmod(0o755)
+        self.read_only(self.apps)
+        got = self.decide()
+        self.assertEqual(got['rc'], '1', got)
+        self.assert_cannot_replace(got['error'], app, self.apps, self.user_apps, owner='someone-else')
+
+
+class InstallLocationTests(ScriptCase):
+    """scripts/install.sh: where it installs, and what it says."""
+
+    def setUp(self):
+        super().setUp()
+        self.copy_with_applications('install.sh')
+        self.stub_build_app()
+        # A model the app accepts: these tests are about the folder, and the
+        # refused address proves no download was attempted.
+        self.copy_fetch_model(refused_url())
+        sparse_model(self.dest)
+        (self.state / 'running').write_text('')
+
+    def assert_stopped_before_compiling(self, out, code, app, refuses, place, owner=ME, other=None):
+        """Stopped with the message of an app this user cannot replace, before
+        compiling and before quitting the running app, with the app whole."""
+        self.assertNotEqual(code, 0, out)
+        self.assertEqual(self.stub_calls('build-app.sh'), [], 'it compiled before stopping')
+        self.assertEqual(self.stub_calls('pkill'), [], 'the running app was quit')
+        self.assertEqual(self.stub_calls('open'), [])
+        self.assertTrue((self.state / 'running').exists())
+        self.assertNotIn('Compiling', out)
+        self.assertEqual(self.marker(app.parent), 'old')
+        self.assertEqual(self.leftovers(app.parent), ['NeverType.app'])
+        self.assert_cannot_replace(last_error(out), app, refuses, place, owner=owner, other=other)
+
+    def test_an_app_in_a_writable_applications_is_updated_there(self):
+        self.bundle(self.apps)
+        code, out = self.run_script('install.sh')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.marker(self.apps), 'new')
+        self.assertFalse(self.user_apps.exists(), 'a ~/Applications was created')
+        self.assertEqual(self.stub_calls('open'), ['open %s/NeverType.app' % self.apps])
+
+    def test_an_app_in_applications_this_user_cannot_write_stops_before_compiling(self):
+        app = self.bundle(self.apps)
+        self.read_only(self.apps)
+        code, out = self.run_script('install.sh')
+        self.assert_stopped_before_compiling(out, code, app, self.apps, self.user_apps)
+        self.assertFalse(self.user_apps.exists(), 'a ~/Applications was created')
+
+    def test_an_app_in_home_applications_this_user_cannot_write_stops_before_compiling(self):
+        app = self.bundle(self.user_apps)
+        self.read_only(self.user_apps)
+        code, out = self.run_script('install.sh')
+        self.assert_stopped_before_compiling(out, code, app, self.user_apps, self.apps)
+        self.assertEqual(self.leftovers(self.apps), [])
+
+    def test_an_app_of_another_account_in_applications_stops_before_compiling(self):
+        """The app itself refuses writing, in a writable /Applications, as one
+        another account installed or `sudo bash scripts/install.sh` left."""
+        self.owned_by('someone-else')
+        app = self.bundle(self.apps)
+        self.read_only(app)
+        code, out = self.run_script('install.sh')
+        self.assert_stopped_before_compiling(out, code, app, None, self.apps, owner='someone-else')
+        self.assertFalse(self.user_apps.exists(), 'a ~/Applications was created')
+
+    def test_an_app_in_home_applications_this_user_cannot_write_in_stops_before_compiling(self):
+        """The app itself refuses writing, in a writable ~/Applications."""
+        self.read_only(self.apps)
+        app = self.bundle(self.user_apps)
+        self.read_only(app)
+        code, out = self.run_script('install.sh')
+        self.assert_stopped_before_compiling(out, code, app, None, self.user_apps)
+
+    def test_an_app_in_home_applications_stays_there_even_with_a_writable_applications(self):
+        self.bundle(self.user_apps)
+        code, out = self.run_script('install.sh')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.marker(self.user_apps), 'new')
+        self.assertFalse((self.apps / 'NeverType.app').exists(), 'a copy appeared in /Applications')
+        self.assertEqual(self.stub_calls('open'), ['open %s/NeverType.app' % self.user_apps])
+        for path in absolute_bundle_paths(out):
+            self.assertTrue(path.startswith(str(self.user_apps) + '/'), path)
+
+    def test_two_copies_with_a_writable_applications_update_that_one_and_name_the_other(self):
+        self.bundle(self.apps)
+        self.bundle(self.user_apps)
+        code, out = self.run_script('install.sh')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.marker(self.apps), 'new')
+        self.assertEqual(self.marker(self.user_apps), 'old', 'the second copy was touched')
+        warning = [line for line in out.splitlines() if 'second copy' in line]
+        self.assertTrue(warning, out)
+        self.assertIn('%s/NeverType.app' % self.user_apps, '\n'.join(warning))
+
+    def test_two_copies_with_applications_this_user_cannot_write_stop_before_compiling(self):
+        self.bundle(self.apps)
+        self.bundle(self.user_apps)
+        self.read_only(self.apps)
+        code, out = self.run_script('install.sh')
+        self.assert_stopped_before_compiling(out, code, self.apps / 'NeverType.app', self.apps, self.user_apps,
+                                             other=self.user_apps / 'NeverType.app')
+        self.assertEqual(self.marker(self.user_apps), 'old')
+
+    def test_no_app_and_a_writable_applications_installs_there(self):
+        code, out = self.run_script('install.sh')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.marker(self.apps), 'new')
+        self.assertFalse(self.user_apps.exists(), 'a ~/Applications was created')
+
+    def test_no_app_and_no_write_in_applications_installs_into_home_applications(self):
+        self.read_only(self.apps)
+        code, out = self.run_script('install.sh')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.marker(self.user_apps), 'new')
+        self.assertEqual(self.leftovers(self.apps), [])
+        self.assertEqual(self.stub_calls('open'), ['open %s/NeverType.app' % self.user_apps])
+        said = [line for line in out.splitlines() if 'needs no administrator' in line]
+        self.assertEqual(len(said), 1, out)
+        self.assertIn(str(self.user_apps), said[0])
+        # Every message that names the app names the folder decided.
+        paths = absolute_bundle_paths(out)
+        self.assertTrue(paths, out)
+        for path in paths:
+            self.assertTrue(path.startswith(str(self.user_apps) + '/'), path)
+        # The same command again keeps it where it is.
+        (self.state / 'running').write_text('')
+        code, out = self.run_script('install.sh')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.marker(self.user_apps), 'new')
+        self.assertEqual(self.leftovers(self.apps), [])
+        self.assertNotIn('needs no administrator', out)
+
+
+# Where install.sh prepares the new app: a hidden folder beside the installed
+# one, made by mktemp -d.
+STAGED = '*/.NeverType-install.*'
+STAGED_APP = STAGED + '/NeverType.app'
+
+
+def snapshot(app):
+    """Every path and every byte of an app, or where a link points."""
+    if app.is_symlink():
+        return ('link', os.readlink(app))
+    return sorted((str(p.relative_to(app)), p.read_bytes() if p.is_file() else None)
+                  for p in app.rglob('*'))
+
+
+def per_place(cls):
+    """One test per place of the app for every `check_<name>(self, where)`:
+    `system` is a writable /Applications, `user` is ~/Applications with
+    /Applications not writable."""
+    for name in [n for n in vars(cls) if n.startswith('check_')]:
+        for where in ('system', 'user'):
+            def test(self, check=getattr(cls, name), where=where):
+                check(self, where)
+            test.__name__ = 'test_%s_in_%s' % (name[len('check_'):], where)
+            test.__doc__ = getattr(cls, name).__doc__
+            setattr(cls, test.__name__, test)
+    return cls
+
+
+@per_place
+class InstallSwapTests(ScriptCase):
+    """scripts/install.sh: the new app is copied and its signature checked
+    beside the installed one before the running app is quit, and the swap is
+    two renames that leave the previous app in its place whenever the new one
+    does not get there."""
+
+    def setUp(self):
+        super().setUp()
+        self.copy_with_applications('install.sh')
+        self.stub_build_app()
+        self.copy_fetch_model(refused_url())
+        sparse_model(self.dest)
+        (self.state / 'running').write_text('')
+
+    def folder(self, where):
+        return self.apps if where == 'system' else self.user_apps
+
+    def installed(self, where):
+        """The installed app, in the place `where` decides, with the running
+        app's state file in place."""
+        if where == 'user':
+            self.read_only(self.apps)
+        return self.bundle(self.folder(where))
+
+    def writable_again(self, folder):
+        """Gives write permission back to every folder under `folder`, so a
+        bundle locked by a test, wherever it was moved, can be cleaned up."""
+        def restore():
+            if not folder.exists():
+                return
+            for path in [folder, *folder.rglob('*')]:
+                if path.is_dir() and not path.is_symlink():
+                    path.chmod(0o755)
+        self.addCleanup(restore)
+
+    def assert_nothing_replaced_and_still_running(self, code, out, where, before):
+        self.assertNotEqual(code, 0, out)
+        self.assertEqual(self.stub_calls('pkill'), [], 'the running app was quit')
+        self.assertTrue((self.state / 'running').exists())
+        self.assertEqual(self.stub_calls('open'), [])
+        app = self.folder(where) / 'NeverType.app'
+        if before is None:
+            self.assertFalse(app.exists() or app.is_symlink(), 'an app appeared at %s' % app)
+            self.assertEqual(self.leftovers(self.folder(where)), [], 'a hidden folder stayed')
+        else:
+            self.assertEqual(snapshot(app), before, 'the installed app changed')
+            self.assertEqual(self.leftovers(self.folder(where)), ['NeverType.app'], 'a hidden folder stayed')
+        tail = last_error(out)
+        self.assertIn('Nothing was replaced', tail)
+        self.assertIn(str(self.folder(where)), tail)
+        return tail
+
+    def assert_previous_back_and_stopped(self, code, out, where, before):
+        self.assertNotEqual(code, 0, out)
+        self.assertTrue(self.stub_calls('pkill'), out)
+        self.assertFalse((self.state / 'running').exists())
+        app = self.folder(where) / 'NeverType.app'
+        self.assertEqual(snapshot(app), before, 'the previous app is not whole in its place')
+        self.assertEqual(self.leftovers(self.folder(where)), ['NeverType.app'], 'a hidden folder stayed')
+        self.assertEqual(self.stub_calls('open'), [])
+        tail = last_error(out)
+        self.assertIn('is not running', tail)
+        self.assertIn('bash scripts/install.sh', tail)
+        return tail
+
+    def check_a_copy_that_fails_replaces_nothing_and_keeps_the_app_running(self, where):
+        """The copy beside the installed app fails, as on a full disk."""
+        app = self.installed(where)
+        before = snapshot(app)
+        self.make_fail('cp', '*/build/NeverType.app')
+        code, out = self.run_script('install.sh')
+        tail = self.assert_nothing_replaced_and_still_running(code, out, where, before)
+        self.assertIn('could not copy the new app into %s' % self.folder(where), tail)
+
+    def check_a_signature_that_does_not_verify_in_the_copy_replaces_nothing(self, where):
+        """codesign refuses the copy beside the installed app."""
+        app = self.installed(where)
+        before = snapshot(app)
+        write_executable(self.stubs / 'codesign', 'printf "%s\\n" "codesign $*" >> "$STUB_LOG"\n'
+                         'case "$*" in *.NeverType-install.*) exit 1 ;; esac')
+        code, out = self.run_script('install.sh')
+        tail = self.assert_nothing_replaced_and_still_running(code, out, where, before)
+        self.assertIn('signature of the new app does not verify', tail)
+
+    def check_a_folder_that_loses_write_with_the_app_inside_replaces_nothing(self, where):
+        """The folder with the app inside loses write permission while the app
+        compiles: the decision saw it writable, and the build takes it away.
+        A folder without write from the start stops before compiling
+        (InstallLocationTests)."""
+        app = self.installed(where)
+        before = snapshot(app)
+        write_executable(self.repo / 'scripts/build-app.sh', '''
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+mkdir -p "$root/build/NeverType.app/Contents"
+echo new > "$root/build/NeverType.app/Contents/marker"
+chmod 555 "%s"''' % self.folder(where))
+        self.addCleanup(self.folder(where).chmod, 0o755)
+        code, out = self.run_script('install.sh')
+        tail = self.assert_nothing_replaced_and_still_running(code, out, where, before)
+        self.assertIn('cannot write in %s' % self.folder(where), tail)
+
+    def check_a_folder_without_write_and_no_app_installs_nothing(self, where):
+        """No app installed, and the folder decided does not accept writing:
+        an existing ~/Applications without it, or a /Applications that loses
+        it while the app compiles. A NeverType running from elsewhere keeps
+        running."""
+        if where == 'user':
+            self.read_only(self.apps)
+            self.user_apps.mkdir()
+            self.read_only(self.user_apps)
+        else:
+            write_executable(self.repo / 'scripts/build-app.sh', '''
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+mkdir -p "$root/build/NeverType.app/Contents"
+echo new > "$root/build/NeverType.app/Contents/marker"
+chmod 555 "%s"''' % self.apps)
+            self.addCleanup(self.apps.chmod, 0o755)
+        code, out = self.run_script('install.sh')
+        tail = self.assert_nothing_replaced_and_still_running(code, out, where, None)
+        self.assertIn('cannot write in %s' % self.folder(where), tail)
+
+    def check_a_new_app_that_does_not_go_in_puts_the_previous_back(self, where):
+        """The rename of the new app into place fails after the running app
+        was quit."""
+        app = self.installed(where)
+        before = snapshot(app)
+        self.make_fail('mv', STAGED_APP)
+        code, out = self.run_script('install.sh')
+        tail = self.assert_previous_back_and_stopped(code, out, where, before)
+        self.assertIn('back at %s' % app, tail)
+
+    def check_a_new_app_that_does_not_go_in_on_a_first_install_leaves_nothing(self, where):
+        """The same rename fails with no app installed before."""
+        if where == 'user':
+            self.read_only(self.apps)
+        app = self.folder(where) / 'NeverType.app'
+        self.make_fail('mv', STAGED_APP)
+        code, out = self.run_script('install.sh')
+        self.assertNotEqual(code, 0, out)
+        self.assertFalse(app.exists() or app.is_symlink())
+        self.assertEqual(self.leftovers(self.folder(where)), [], 'a hidden folder stayed')
+        self.assertEqual(self.stub_calls('open'), [])
+        tail = last_error(out)
+        self.assertIn('nothing is installed at %s' % app, tail)
+        self.assertIn('bash scripts/install.sh', tail)
+
+    def check_a_previous_app_that_cannot_go_back_is_named_where_it_is(self, where):
+        """The new app does not go in, and the rename that puts the previous
+        one back fails too: the error says where the previous app is and
+        how to put it back."""
+        app = self.installed(where)
+        before = snapshot(app)
+        self.make_fail('mv', STAGED)
+        code, out = self.run_script('install.sh')
+        self.assertNotEqual(code, 0, out)
+        self.assertFalse(app.exists() or app.is_symlink())
+        hidden = self.leftovers(self.folder(where))
+        self.assertEqual(len(hidden), 1, hidden)
+        previous = self.folder(where) / hidden[0]
+        self.assertEqual(snapshot(previous), before, 'the previous app is not whole where it was moved')
+        tail = last_error(out)
+        self.assertIn('is at %s' % previous, tail)
+        self.assertIn('mv "%s" "%s"' % (previous, app), tail)
+
+    def check_a_previous_app_that_does_not_move_out_stays_in_its_place(self, where):
+        """The rename of the installed app out of the way fails after the
+        running app was quit."""
+        app = self.installed(where)
+        before = snapshot(app)
+        self.make_fail('mv', str(app))
+        code, out = self.run_script('install.sh')
+        tail = self.assert_previous_back_and_stopped(code, out, where, before)
+        self.assertIn('still at %s' % app, tail)
+
+    def check_an_app_this_user_cannot_delete_is_replaced_and_its_leftover_named(self, where):
+        """The folders inside the installed app do not accept writing, and the
+        app itself does: it moves aside by a rename in its folder, and only its
+        deletion fails."""
+        app = self.installed(where)
+        self.writable_again(self.folder(where))
+        for path in (app / 'Contents/Resources', app / 'Contents'):
+            path.chmod(0o555)
+        self.assertTrue(os.access(app, os.W_OK))
+        code, out = self.run_script('install.sh')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.marker(self.folder(where)), 'new')
+        self.assertEqual(self.stub_calls('open'), ['open %s' % app])
+        hidden = [name for name in self.leftovers(self.folder(where)) if name != 'NeverType.app']
+        self.assertEqual(len(hidden), 1, self.leftovers(self.folder(where)))
+        self.assertTrue(hidden[0].startswith('.NeverType-install.'), hidden)
+        leftover = self.folder(where) / hidden[0]
+        self.assertEqual((leftover / 'Contents/marker').read_text(), 'old\n', 'the leftover is not the previous app')
+        warning = [line for line in out.splitlines() if str(leftover) in line]
+        self.assertTrue(warning, out)
+        self.assertIn('could not be deleted', '\n'.join(warning))
+
+    def check_a_broken_link_in_place_of_the_app_is_replaced(self, where):
+        """A NeverType.app that is a link to nothing, where the app goes."""
+        if where == 'user':
+            self.read_only(self.apps)
+            self.user_apps.mkdir()
+        link = self.folder(where) / 'NeverType.app'
+        link.symlink_to(self.root / 'nothing-here')
+        code, out = self.run_script('install.sh')
+        self.assertEqual(code, 0, out)
+        self.assertFalse(link.is_symlink(), 'the link is still there')
+        self.assertEqual(self.marker(self.folder(where)), 'new')
+        self.assertEqual(self.leftovers(self.folder(where)), ['NeverType.app'], 'a hidden folder stayed')
+        self.assertEqual(self.stub_calls('open'), ['open %s' % link])
+
+    def check_an_open_that_fails_says_the_new_app_is_in_place(self, where):
+        """open fails once the new app is in place."""
+        app = self.installed(where)
+        write_executable(self.stubs / 'open', 'printf "%s\\n" "open $*" >> "$STUB_LOG"\nexit 1')
+        code, out = self.run_script('install.sh')
+        self.assertNotEqual(code, 0, out)
+        self.assertEqual(self.marker(self.folder(where)), 'new')
+        self.assertEqual(self.leftovers(self.folder(where)), ['NeverType.app'], 'a hidden folder stayed')
+        tail = last_error(out)
+        self.assertIn('installed at %s' % app, tail)
+        self.assertIn('did not open', tail)
+
+    def check_the_copy_and_its_signature_come_before_the_quit_and_nothing_hidden_stays(self, where):
+        """The plain run: copied and checked beside, then quit, then swapped."""
+        app = self.installed(where)
+        folder = self.folder(where)
+        # The quit records what was already prepared beside the installed app.
+        write_executable(self.stubs / 'pkill', '''printf "%%s\\n" "pkill $*" >> "$STUB_LOG"
+for staged in "%s"/.NeverType-install.*/NeverType.app; do
+  [ -f "$staged/Contents/marker" ] && echo "staged $(cat "$staged/Contents/marker")" >> "$STUB_LOG"
+done
+rm -f "$STUB_STATE/running"''' % folder)
+        code, out = self.run_script('install.sh')
+        self.assertEqual(code, 0, out)
+        lines = self.log.read_text().splitlines()
+        signature = [i for i, line in enumerate(lines)
+                     if line.startswith('codesign ') and '/.NeverType-install.' in line]
+        quit = [i for i, line in enumerate(lines) if line.startswith('pkill ')]
+        self.assertEqual(len(signature), 1, lines)
+        self.assertEqual(len(quit), 1, lines)
+        self.assertLess(signature[0], quit[0], 'the signature was checked after the quit')
+        self.assertEqual(lines[quit[0] + 1], 'staged new', 'the new app was not copied before the quit')
+        self.assertEqual(len(self.stub_calls('codesign')), 1, 'the signature was checked again after the swap')
+        self.assertEqual(self.marker(folder), 'new')
+        self.assertEqual(self.leftovers(folder), ['NeverType.app'], 'a hidden folder stayed')
+        self.assertEqual(self.stub_calls('open'), ['open %s' % app])
+
+
+class VerifyLocationTests(ScriptCase):
+    """scripts/verify-install.sh: the app is checked where it is."""
+
+    def setUp(self):
+        super().setUp()
+        self.copy_with_applications('verify-install.sh')
+        write_executable(self.repo / 'scripts/install.sh', 'exit 0')
+        sparse_model(self.dest)
+        (self.state / 'running').write_text('')
+
+    def application_section(self, out):
+        return out[out.index('==> Application'):out.index('==> Process')]
+
+    def test_an_app_only_in_home_applications_is_checked_there(self):
+        self.bundle(self.user_apps)
+        code, out = self.run_script('verify-install.sh')
+        self.assertEqual(code, 0, out)
+        self.assertIn('installed at %s/NeverType.app' % self.user_apps, out)
+        self.assertEqual(self.stub_calls('codesign'),
+                         ['codesign --verify --strict %s/NeverType.app' % self.user_apps])
+
+    def test_no_app_anywhere_names_both_places_and_the_command(self):
+        code, out = self.run_script('verify-install.sh')
+        self.assertNotEqual(code, 0, out)
+        section = self.application_section(out)
+        self.assertIn('%s/NeverType.app' % self.apps, section)
+        self.assertIn('%s/NeverType.app' % self.user_apps, section)
+        self.assertIn('Run: bash scripts/install.sh', section)
+
+    def test_two_copies_are_named_and_the_one_checked_is_said(self):
+        self.bundle(self.apps)
+        self.bundle(self.user_apps)
+        code, out = self.run_script('verify-install.sh')
+        self.assertEqual(code, 0, out)
+        warning = [line for line in self.application_section(out).splitlines() if 'second copy' in line]
+        self.assertTrue(warning, out)
+        self.assertIn('%s/NeverType.app' % self.user_apps, '\n'.join(warning))
+        self.assertIn('checked %s/NeverType.app' % self.apps, out)
+        self.assertEqual(self.stub_calls('codesign'),
+                         ['codesign --verify --strict %s/NeverType.app' % self.apps])
+
+
+class UpdateTests(ScriptCase):
+    """scripts/update.sh, with a repository in the temporary folder as the
+    remote: nothing here reaches the network."""
+
+    def git(self, *args, cwd=None):
+        result = subprocess.run(['git', '-c', 'user.name=test', '-c', 'user.email=test@example.invalid',
+                                 *args], cwd=cwd or self.repo, env=self.env,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.strip()
+
+    def setUp(self):
+        super().setUp()
+        self.copy_with_applications('update.sh')
+        for name in ('build-app.sh', 'install.sh', 'verify-install.sh'):
+            write_executable(self.repo / 'scripts' / name,
+                             'printf "%%s\\n" "%s" >> "$STUB_LOG"' % name)
+        self.git('init', '--quiet', '-b', 'main')
+        self.git('add', '.')
+        self.git('commit', '--quiet', '-m', 'installed version')
+        self.remote = self.root / 'remote.git'
+        self.git('clone', '--quiet', '--bare', str(self.repo), str(self.remote), cwd=self.root)
+        self.git('remote', 'add', 'origin', str(self.remote))
+        self.git('fetch', '--quiet', 'origin')
+        self.git('branch', '--quiet', '--set-upstream-to=origin/main')
+        self.installed = self.git('rev-parse', '--short', 'HEAD')
+
+    def advance_remote(self):
+        other = self.root / 'other'
+        self.git('clone', '--quiet', str(self.remote), str(other), cwd=self.root)
+        (other / 'NEWS').write_text('a new version\n')
+        self.git('add', 'NEWS', cwd=other)
+        self.git('commit', '--quiet', '-m', 'new version', cwd=other)
+        self.git('push', '--quiet', 'origin', 'main', cwd=other)
+
+    def test_the_version_is_read_from_home_applications_when_the_app_is_there(self):
+        self.bundle(self.user_apps, commit=self.installed)
+        code, out = self.run_script('update.sh')
+        self.assertEqual(code, 0, out)
+        self.assertIn('installed: %s' % self.installed, out)
+        self.assertIn('already on the newest version', out)
+        self.assertEqual(self.stub_calls('build-app.sh'), [])
+
+    def test_the_version_is_read_from_a_writable_applications_when_the_app_is_there(self):
+        self.bundle(self.apps, commit=self.installed)
+        self.advance_remote()
+        code, out = self.run_script('update.sh')
+        self.assertEqual(code, 0, out)
+        self.assertIn('installed: %s' % self.installed, out)
+        self.assertNotEqual(self.git('rev-parse', '--short', 'HEAD'), self.installed, 'no pull')
+        self.assertEqual([line.split(' ')[0] for line in self.log.read_text().splitlines()
+                          if line.endswith('.sh')],
+                         ['build-app.sh', 'install.sh', 'verify-install.sh'])
+
+    def assert_stopped_before_the_fetch(self, code, out, app, refuses, place, owner=ME):
+        self.assertNotEqual(code, 0, out)
+        self.assertEqual(self.git('rev-parse', '--short', 'HEAD'), self.installed, 'it pulled')
+        self.assertEqual(self.git('rev-parse', '--short', 'origin/main'), self.installed, 'it fetched')
+        self.assertEqual(self.stub_calls('build-app.sh'), [])
+        self.assertEqual(self.stub_calls('install.sh'), [])
+        self.assertEqual(self.marker(app.parent), 'old')
+        self.assert_cannot_replace(last_error(out), app, refuses, place, owner=owner)
+
+    def test_an_app_this_user_cannot_replace_stops_before_the_pull_and_the_build(self):
+        app = self.bundle(self.apps, commit=self.installed)
+        self.read_only(self.apps)
+        self.advance_remote()
+        code, out = self.run_script('update.sh')
+        self.assert_stopped_before_the_fetch(code, out, app, self.apps, self.user_apps)
+
+    def test_an_app_of_another_account_in_applications_stops_before_the_fetch(self):
+        self.owned_by('someone-else')
+        app = self.bundle(self.apps, commit=self.installed)
+        self.read_only(app)
+        self.advance_remote()
+        code, out = self.run_script('update.sh')
+        self.assert_stopped_before_the_fetch(code, out, app, None, self.apps, owner='someone-else')
+
+    def test_an_app_in_home_applications_this_user_cannot_write_in_stops_before_the_fetch(self):
+        app = self.bundle(self.user_apps, commit=self.installed)
+        self.read_only(app)
+        self.advance_remote()
+        code, out = self.run_script('update.sh')
+        self.assert_stopped_before_the_fetch(code, out, app, None, self.apps)
 
 
 if __name__ == '__main__':

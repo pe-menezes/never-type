@@ -3,6 +3,62 @@
 Registro das decisões de arquitetura, a mais recente primeiro. O backlog guarda
 a lista curta em "Decidido e fechado"; aqui fica o contexto de cada uma.
 
+### 2026-12-22: O app mora em `/Applications` ou em `~/Applications`, e quem decide é uma biblioteca só
+**Decision:** `scripts/app-location.sh` (só funções) é a única resposta para
+"onde o NeverType mora", lida por `install.sh`, `verify-install.sh` e
+`update.sh`. A tabela: app instalado (o de `/Applications`, quando há um em
+cada pasta) se troca onde está, com ou sem escrita em `/Applications` para um
+app de `~/Applications`, e com duas cópias o aviso diz onde está a outra; app
+instalado em que este usuário não escreve, ou cuja pasta ele não escreve, para,
+nas duas pastas; sem app e com escrita, instala em `/Applications`; sem app e
+sem escrita, instala em `~/Applications`, criada se faltar, com uma linha
+dizendo que ali não precisa de administrador. Parar é antes de compilar no
+`install.sh` e antes do `git fetch` e do `git pull` no `update.sh`, com o app
+que roda intacto, o motivo, o dono (`stat -f%Su`) e as saídas escritas: usar a
+versão que está lá, que só pede o modelo (`fetch-model.sh`); atualizar pela
+conta dona, quando não é este usuário; ou quem administra o Mac apaga o app, e
+então o próprio `install.sh` instala um novo. Parar também com o app sem
+escrita foi decidido em 22/12, depois de a `CI` mostrar que no macOS 15 a
+renomeação de um app em que este usuário não escreve falha com
+`Permission denied`, dentro de uma pasta gravável (no macOS 26 funciona): para
+nos dois sistemas, porque cada conta assina o app com o certificado dela e
+trocar o app de outra derrubaria a Acessibilidade de quem instalou. O
+`verify-install.sh` confere o app onde ele está (`/Applications` primeiro),
+avisa com duas cópias e diz qual conferiu, e sem app nenhum cita os dois
+lugares e o comando. O app nunca muda de pasta sozinho e nenhum script apaga a
+segunda cópia. A troca nunca deixa a pessoa sem app: o `install.sh` copia o
+novo para uma pasta escondida ao lado do instalado e confere a assinatura ali
+antes de encerrar o que roda, e troca por duas renomeações dentro da pasta do
+app, que valem para um app em que este usuário escreve, mesmo com pastas de
+dentro que ele não apaga (o anterior fica então como sobra, com aviso do
+caminho); o anterior volta ao
+lugar se o novo não entra ou se a rodada é cortada, e só se apaga com o novo
+no lugar. O `install.yml` passou a provar os dois caminhos que nenhuma
+máquina tinha rodado: no macos-26, `/Applications` sem escrita
+(`sudo chmod g-w`), instalação em `~/Applications` e segunda rodada no mesmo
+lugar; no macos-15, um clone do primeiro pai instala em `/Applications` e o
+`update.sh` desse clone traz o commit testado.
+**Context:** Num Mac sem administrador, como o de empresa, a pessoa não escreve
+em `/Applications` (`root:admin`, modo 775). O `install.sh` recusava e mandava
+copiar o app à mão para `~/Applications`, e dali nem o verificador nem a
+atualização achavam o app; o `LoginItem.isInstalledLocation` já aceitava os
+dois lugares. O app assinado abre de `~/Applications`, a assinatura confere ali
+e o modelo carrega no Metal com `/Applications` sem escrita, no macos-15 e no
+macos-26 (medido em 22/12 na rodada 51034243231). A Acessibilidade é do app
+naquele caminho: mudar de pasta obriga a pessoa a dar a permissão de novo. O
+`update.sh` que roda numa atualização é o antigo (o `git pull` troca o arquivo
+no meio) e chama os scripts novos sem argumento, por isso o `install.sh` decide
+sozinho, sem depender de quem o chamou.
+**Discarded alternatives:** Sempre `~/Applications` (moveria o app de todo
+mundo que já instalou em `/Applications` e derrubaria a Acessibilidade dessas
+pessoas). Perguntar à pessoa onde instalar (ela não tem como saber qual pasta
+guarda a permissão, um agente instalando não teria o que responder, e a tabela
+decide pelo que dá para medir: onde o app está e se a pasta aceita escrita).
+Mover o app para
+`/Applications` quando a escrita aparece (mesma queda da Acessibilidade, num
+momento que a pessoa não escolheu). Apagar a cópia extra (pode ser a que a
+pessoa usa e já tem a permissão; o script diz onde está e a decisão é dela).
+
 ### 2026-12-22: Instalar é um comando, e o Mac só precisa das Command Line Tools
 **Decision:** `bash scripts/install.sh` compila, busca o modelo, encerra o app
 que roda, troca o instalado e abre, nessa ordem. O modelo desce pronto:

@@ -28,7 +28,8 @@ and dictating the sentence that proves the installation. They are marked
 | Run `xcode-select --install` and wait | Anything involving `security list-keychains` |
 | Rebuild after a build failure | Deleting `~/Library/Keychains/nevertype-signing.keychain-db` |
 | Retry an interrupted download | Writing outside the repository and `~/Library/Application Support/NeverType/` |
-| Run `bash scripts/fetch-model.sh` for a missing or invalid model | Installing into `/Applications` without write permission |
+| Run `bash scripts/fetch-model.sh` for a missing or invalid model | Replacing an app when this user cannot write in it or in its folder |
+| | Moving the app between `/Applications` and `~/Applications`, or deleting a copy |
 | | Disabling a check to make a step pass |
 
 The keychain line is not excess caution. `security list-keychains -s`
@@ -90,10 +91,14 @@ git clone https://github.com/pe-menezes/never-type.git nevertype && cd nevertype
 bash scripts/install.sh
 ```
 
-In this order, it checks the Mac, compiles, gets the model, quits a running
-NeverType, installs into `/Applications`, verifies the signature and opens the
-app. **It takes a few minutes the first time.** That is normal; do not
-interrupt it. Run again, it redoes no finished work.
+In this order, it checks the Mac and decides where the app goes, compiles, gets
+the model, copies the new app beside the installed one and verifies its
+signature there, quits a running NeverType, swaps the new app in and opens it.
+The swap is two renames in the app's folder, and the previous app is deleted
+only once the new one is in place: if anything fails or the run is cut short,
+the person still has the app they had. **It takes a few minutes the first
+time.** That is normal; do not interrupt it. Run again, it redoes no finished
+work.
 
 - **Compiling.** `build-app.sh` clones whisper.cpp at a pinned commit, checks
   it, compiles it statically and signs the app. It uses the `cmake` on the
@@ -103,11 +108,39 @@ interrupt it. Run again, it redoes no finished work.
 - **The model.** See below. Everything that can fail on the network happens
   before the installed app is touched.
 
-It refuses unsupported systems and a destination you cannot write to. In that
-case, ask an administrator for help or agree on installing into
-`~/Applications`. The `verify-install.sh` and `update.sh` scripts use
-`/Applications`; another location requires checking the installed app and
-dictating a sentence.
+It refuses unsupported systems.
+
+### Where the app goes
+
+`/Applications/NeverType.app` when this user can write in `/Applications`, and
+`~/Applications/NeverType.app` when they cannot, as on a company Mac without
+an administrator: `install.sh` creates `~/Applications` if it is missing and
+says in one line that it needs no administrator there. `verify-install.sh` and
+`update.sh` find the app in either place.
+
+An app already installed is replaced **where it is**, and never moved: macOS
+ties Accessibility to the app in that place, and moving it means granting the
+permission again. An app this user cannot replace stops everything before
+compiling, in either folder, and it is a **STOP AND ASK**:
+
+- **This user cannot write in the app's folder**, as `/Applications` on a Mac
+  without an administrator.
+- **This user cannot write in the app itself**, as with an app another account
+  of the Mac installed, or one left by `sudo bash scripts/install.sh`. Each
+  account signs the app with its own certificate, so replacing it would take
+  Accessibility away from the account it belongs to; on macOS 15 the rename
+  fails as well.
+
+Nothing is touched, and the message says which of the two it is, who owns the
+app when it is another account, and the ways out: use the version that is
+there, since this user needs only the model and `bash scripts/fetch-model.sh`
+gets it; update it from the account it belongs to; or someone who administers
+the Mac removes it, after which `bash scripts/install.sh` installs a new one
+and macOS may ask for Accessibility again. Which one is the person's call. With
+a second copy in `~/Applications`, the message names it too.
+
+With a copy in each folder and `/Applications` writable, the scripts update the
+one in `/Applications` and say where the other is. No script deletes it.
 
 ### The model
 
@@ -211,13 +244,18 @@ slash goes away by itself about a second after Accessibility is turned on.
 
 > Open **System Settings › Privacy & Security › Accessibility** and **turn on
 > NeverType** in the list. If it is not there, click the **+** and choose
-> `/Applications/NeverType.app`.
+> NeverType in the **Applications** folder. If it is not there either, it is in
+> the Applications folder inside your home folder: in that window, press
+> **⌘⇧H** and open **Applications**.
 >
 > That is what lets the app post the paste at the cursor. Without it, attempting
 > a dictation opens a warning instead of recording audio that cannot be inserted.
 >
 > After turning it on, try the key again. If macOS still reports the permission
 > as missing, **quit NeverType from the menu bar menu and open it again**.
+
+The installer prints the path it used, in "Installing into …"; when the person
+looks for the app with the **+**, tell them that one.
 
 Do not continue until the person confirms they did it.
 
@@ -264,13 +302,19 @@ It checks whether there is a new version by comparing three things: the
 pulls, builds, installs and runs the verification. A model the app accepts
 stays as it is, so an update downloads no model.
 
-**It stops in six cases. In two of them you stop as well:**
+It reads the installed commit from the app where it is, in `/Applications` or
+`~/Applications`, and the reinstall replaces it in that same place.
+
+**It stops in seven cases. In three of them you stop as well:**
 
 - **Uncommitted local changes.** It lists them and refuses. **Do not run
   `git reset --hard` or `git stash` on your own.** Committing, stashing or
   discarding is the person's decision, and discarding deletes their work.
 - **A pull that is not a fast-forward.** The local branch diverged from the
   remote. Resolving that on your own can lose their commits. Ask.
+- **An app that this user cannot replace.** It stops before fetching,
+  pulling and compiling, with the ways out of "Where the app goes" above.
+  Ask.
 
 In the other four, the message says what to do: the directory is not a git clone
 (clone it and run `build-app.sh` and `install.sh`); the clone has no remote; the

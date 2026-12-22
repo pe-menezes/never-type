@@ -602,7 +602,8 @@ The binary side keeps no record. `Package.swift` links Foundation, Metal,
 MetalKit and Accelerate plus six static whisper and ggml archives, and names no
 network framework, which is the build recipe and not the built file. On an
 installed copy, `otool -L` on
-`/Applications/NeverType.app/Contents/MacOS/NeverType` lists the libraries it
+`/Applications/NeverType.app/Contents/MacOS/NeverType` (or the same under
+`~/Applications`) lists the libraries it
 links, and `nm -u` on the same path lists the symbols it leaves undefined. The
 grep above does not reach the whisper.cpp compiled into those archives either.
 Nobody ran either command for this text.
@@ -633,9 +634,14 @@ For distribution beyond personal use, the right thing is an Apple Developer ID.
 
 The keychain lives in `~/Library/Keychains/nevertype-signing.keychain-db`.
 Deleting it makes the next build generate another certificate, and macOS asks
-for Accessibility again. The app is installed in `/Applications` and has to stay
-there: the fixed path and the stable signature together keep Accessibility alive
-across rebuilds.
+for Accessibility again. The app is installed in `/Applications`, or in
+`~/Applications` when the user cannot write in `/Applications`, and has to stay
+where it was installed: the fixed path and the stable signature together keep
+Accessibility alive across rebuilds. `scripts/app-location.sh` is the one place
+the three install scripts read that path from, and an app that is already
+installed is replaced in its own folder, never moved, or not at all when this
+user cannot write in it or in its folder (`.vibeflow/decisions.md`,
+2026-12-22).
 
 ## How it works
 
@@ -668,9 +674,10 @@ on the first launch, the two permissions.
 | `scripts/bench.sh` | measures latency and quality per model |
 | `scripts/build-app.sh` | compiles static whisper, assembles and signs |
 | `scripts/pinned-cmake.sh` | functions only: the `cmake` on the `PATH`, or Kitware's package pinned by SHA-256 |
-| `scripts/install.sh` | the one install command: compiles, gets the model, quits the running app, installs into `/Applications` and opens it |
-| `scripts/verify-install.sh` | checks app, signature, process and model by bytes; warns about permissions from the app log |
-| `scripts/update.sh` | fetches the remote, rebuilds, reinstalls and verifies |
+| `scripts/app-location.sh` | functions only: where the app lives, `/Applications` or `~/Applications`, and whether this user can replace it |
+| `scripts/install.sh` | the one install command: decides the folder, compiles, gets the model, quits the running app, installs into `/Applications` (or `~/Applications` without write permission there) and opens it |
+| `scripts/verify-install.sh` | checks app (in either folder), signature, process and model by bytes; warns about permissions from the app log |
+| `scripts/update.sh` | fetches the remote, rebuilds, reinstalls in place and verifies |
 | [`INSTALL.md`](INSTALL.md) | installation guide written for a coding agent to execute |
 | [`pitfalls.md`](pitfalls.md) | what broke, and why |
 | [`model-choice.md`](model-choice.md) | why `large-v3-turbo`, with the numbers |

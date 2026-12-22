@@ -15,17 +15,21 @@ verificação antes de destruir. Um script novo que não siga isso destoa na hor
 
 ## Where
 
-São dez scripts de shell. Oito são executáveis e seguem o esqueleto sem
+São onze scripts de shell. Oito são executáveis e seguem o esqueleto sem
 exceção: `scripts/setup-bench.sh`, `bench.sh`, `record-fixture.sh`,
 `build-app.sh`, `fetch-model.sh`, `install.sh`, `verify-install.sh` e
-`update.sh`. Os outros dois são bibliotecas carregadas por `source`:
-`model-artifacts.sh`, em `setup-bench.sh`, e `pinned-cmake.sh`, em
+`update.sh`. Os outros três são bibliotecas carregadas por `source`:
+`model-artifacts.sh`, em `setup-bench.sh`; `pinned-cmake.sh`, em
 `build-app.sh` (desde 22/12/2026, porque `build-app.sh` mexe no keychain antes
 de chegar no `cmake` e não roda inteiro em teste; a biblioteca devolve o
 resultado em `CMAKE_BIN` e o motivo da falha em `CMAKE_ERROR`, e quem a carrega
-escreve a mensagem e limpa a pasta que passou). Elas só definem funções que
-devolvem código de saída, e o modo estrito e as funções de saída são de quem as
-carrega. Os
+escreve a mensagem e limpa a pasta que passou); e `app-location.sh`, em
+`install.sh`, `verify-install.sh` e `update.sh` (desde 22/12/2026: diz onde o
+app mora, em `APP_PATH`, `APP_FOLDER`, `APP_INSTALLED` e `APP_OTHER_COPY`, e
+devolve 1 com `APP_ERROR` quando o app instalado não pode ser trocado por este
+usuário; decidir não toca o disco, e quem cria `~/Applications` é o
+`install.sh`). Elas só definem funções que devolvem código de saída, e o modo
+estrito e as funções de saída são de quem as carrega. Os
 cinco em Python (`count-swift-warnings.py`, `test-count-swift-warnings.py`,
 `test-model-artifacts.py`, `test-install-scripts.py` e `test-install-audit.py`)
 ficam fora deste padrão.
@@ -71,6 +75,21 @@ jeito mais certo de a pessoa desistir:
 # jeito mais certo de a pessoa desistir.
 [ -w /Applications ] || fail "sem permissão de escrita em /Applications. ..."
 ```
+
+*Fotografia de antes de 22/12/2026. Hoje a mesma conferência é
+`locate_app || fail "$APP_ERROR"`, de `app-location.sh`, no começo do
+`install.sh` e antes do `git fetch` do `update.sh`: sem app instalado e sem
+escrita em `/Applications`, segue em `~/Applications`; com o app instalado e
+sem escrita nele ou na pasta dele, para e diz o que dá para fazer. A regra é a
+mesma, o caro vem depois.*
+
+**O lugar do app vem de uma resposta só.** Os três scripts leem
+`app-location.sh`; nenhum escreve `/Applications` por conta própria. O app
+instalado é trocado onde está, ou não é trocado, e nunca muda de pasta (a
+Acessibilidade é do app naquele lugar), e a segunda cópia é avisada, nunca
+apagada. Teste da troca de `/Applications` em cópia usa a regex de
+`test-install-scripts.py`, que não pega `$HOME/Applications` nem
+`~/Applications`.
 
 **Esperar por evento, não por relógio:**
 
@@ -127,3 +146,13 @@ trap 'security lock-keychain "$KEYCHAIN" 2>/dev/null || true' EXIT
   do cmake falhou" sem nenhuma causa. Grave em log e cite-o no `fail`.
 - **`find ... ! -name 'algo.a'` para escolher artefatos.** Exclusão por nome é
   frágil: qualquer arquivo novo do upstream entra em silêncio. Liste o que quer.
+- **`rm -rf` do que a pessoa tem antes do `cp` do novo.** O `install.sh`
+  encerrava o app, apagava o instalado e só então copiava: com o disco cheio
+  ou a pasta sem escrita, sobrava nada, ou um `NeverType.app` vazio. A troca
+  prepara o novo ao lado, dentro da mesma pasta, e confere antes de parar ou
+  apagar qualquer coisa; depois renomeia, e o `trap` de `EXIT` devolve o
+  anterior ao lugar em toda saída antes do fim. Renomear dentro da mesma pasta
+  pede escrita na pasta e, no macOS 15, no próprio app: o `locate_app` para
+  antes com um app em que este usuário não escreve. Pastas de dentro que ele
+  não apaga não impedem a renomeação, e o anterior fica como sobra, com aviso
+  do caminho.
