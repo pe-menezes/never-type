@@ -22,14 +22,12 @@ que ela não escolheu.
 
 ## The Pattern
 
-**A cópia é completa, não só a parte que interessa:**
+**A cópia é completa, não só a parte que interessa.** Guardar só o texto perderia
+a imagem, o arquivo ou o HTML que a pessoa tinha copiado antes de ditar:
 
 ```swift
-// Sources/NeverTypeCore/TextInjector.swift:23
-/// Cópia completa do pasteboard: todos os itens, todos os tipos.
-///
-/// Guardar só a string perderia imagem, arquivo, HTML — tudo que a pessoa
-/// tivesse copiado antes de ditar.
+// Sources/NeverTypeCore/TextInjector.swift
+/// Full copy of the pasteboard: every item, every type.
 struct Snapshot {
     let items: [[NSPasteboard.PasteboardType: Data]]
 ```
@@ -37,21 +35,21 @@ struct Snapshot {
 **O que a pessoa ditou não vaza para onde ela não pediu:**
 
 ```swift
-/// Marca que gestores de clipboard bem-comportados respeitam para não gravar
-/// o item no histórico. Sem isto, cada ditado entraria no histórico do
-/// Raycast ou do Maccy e sobreviveria à restauração.
+// Sources/NeverTypeCore/TextInjector.swift
+/// Mark that well-behaved clipboard managers honor so as not to record the
+/// item in their history. Without it, every dictation would enter Raycast's
+/// or Maccy's history and survive the restoration.
 static let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
 ```
 
-**O recurso é liberado quando não está em uso:**
+**O recurso é liberado quando não está em uso.** Um motor parado mas vivo mantém a
+entrada configurada, e o macOS deixa aceso o indicador laranja do microfone. Num
+app cujo argumento é privacidade, nem o indicador é aceitável:
 
 ```swift
 // Sources/NeverTypeCore/AudioRecorder.swift
-// O motor nasce e morre com cada ditado, em vez de viver junto com o app.
-// Um AVAudioEngine parado mas vivo mantém o nó de entrada configurado, e o
-// macOS continua contando o app como usuário do microfone — o indicador
-// laranja da menu bar fica aceso o tempo todo. Num app cujo argumento é
-// privacidade, isso é inaceitável mesmo sendo só um indicador.
+// The engine is born and dies with each dictation, instead of living with the
+// app.
 private var engine: AVAudioEngine?
 ```
 
@@ -74,35 +72,53 @@ defer { if !started { self.engine?.reset(); self.engine = nil } }
 
 ## Examples from this codebase
 
-File: `Sources/NeverType/main.swift` — a saída para uma contradição da spec:
+File: `Sources/NeverTypeCore/UnreadableFile.swift`: arquivo da pessoa que não
+abre é posto de lado antes de qualquer gravação, e nunca por cima de outro:
 ```swift
-/// Resolve uma tensão da spec: ela manda devolver o pasteboard depois de
-/// colar (educado) e também manda não perder a transcrição se não houver
-/// onde colar. As duas juntas se contradizem — devolver apaga o texto. E não
-/// dá para saber se a colagem chegou em algum lugar sem consultar a API de
-/// Acessibilidade, que está no anti-escopo.
-///
-/// Então: devolve o pasteboard sempre, e o texto continua alcançável por
-/// aqui. Nada se perde, e o clipboard de ninguém é sequestrado.
-/// Não é mais uma variável: a última é a primeira do histórico, e ter as
-/// duas coisas criaria duas fontes de verdade para o mesmo texto.
-private var lastTranscript: String? { history.last?.text }
+/// - A file that exists and cannot be read or decoded is renamed in the same
+///   folder to `<stem>.unreadable-<YYYYMMDD-HHMMSS>.json`. A name already taken
+///   gets a numeric suffix; an existing file is never overwritten.
+/// - If the rename fails, the original stays untouched and the caller must not
+///   save over it while the app runs (`Load.blocked`).
+public struct UnreadableFile: Sendable {
 ```
 
-O que fica em disco está listado no doc de `lastRecordingURL()` (`main.swift`) e
-no README: `historico.json`, `last.wav`, `nevertype.log` (sem texto desde
-29/08/2026) e `vocabulario.json`. "Limpar histórico" apaga o JSON **e** o WAV.
+File: `Sources/NeverTypeCore/TranscriptHistory.swift`: apagar o histórico apaga
+todas as cópias do que a pessoa disse, inclusive as postas de lado:
+```swift
+public func clear() {
+    entries.removeAll()
+    // Removes the file, not just the contents: an empty file named like a
+    // history still says a history existed.
+    try? FileManager.default.removeItem(at: url)
+    // A set-aside unreadable history is one more copy of what the person
+    // said, and "Clear History" promises none is left.
+    for copy in UnreadableFile.setAsideCopies(of: url) {
+        try? FileManager.default.removeItem(at: copy)
+    }
+```
+
+O que fica em disco está listado em `docs/reference.md`, "What stays on disk":
+`historico.json`, `last.wav`, `nevertype.log` (sem texto desde 29/08/2026),
+`vocabulario.json`, `.instance.lock` e os `*.unreadable-*.json`. "Clear
+History" apaga o JSON, os `historico.unreadable-*.json` **e** o WAV; o
+vocabulário posto de lado fica.
 
 File: `Sources/NeverTypeCore/TextInjector.swift` — sem colar não há o que
-restaurar, então o texto fica:
+restaurar, então o texto fica, oculto para os gestores de clipboard:
 ```swift
 if (secureInput ?? IsSecureEventInputEnabled)() {
+    leave(text, on: pasteboard)
+    return .blockedBySecureInput
+}
+// ...
+private static func leave(_ text: String, on pasteboard: NSPasteboard) {
+    pending[pasteboard.name] = nil
     pasteboard.clearContents()
     let item = NSPasteboardItem()
     item.setString(text, forType: .string)
     item.setData(Data(), forType: concealed)
     _ = pasteboard.writeObjects([item])
-    return .blockedBySecureInput
 }
 ```
 <!-- vibeflow:auto:end -->

@@ -82,6 +82,9 @@ Três arquivos.
 - **Não** combinação com tecla comum. Continua no anti-escopo do PRD.
 - **Não** muda `MenuLayout` nem o título `Hands-free: double tap`. A tecla
   aparece dentro do submenu, onde o ciclo é ensinado.
+  > Superado em 2026-09-04: o título cita a segunda tecla quando há uma
+  > (`handsFreeKeyLabel` em `MenuLayout.swift`), porque é no título que o gesto
+  > se ensina.
 - **Não** muda `TriggerCapture.swift` nem `TriggerCapturePanel.swift`: a parte
   2 já deixou a finalidade pronta.
 - **Não** muda documentação: parte 4.
@@ -135,6 +138,8 @@ com `handsFreeTrigger` vira `.toggle` na descida, e a soltura é ignorada:
 segurar a tecla de mãos-livres não significa nada, e o PRD deixou isso em
 aberto. Vale para tecla (`.flagsChanged`) e para botão (`.otherMouseDown`), com
 a mesma conversão de `buttonNumber` da parte 1.
+
+> Superado em 2026-09-04: a segunda tecla pede na descida (`.toggleDown`) e decide na soltura (`.toggleUp`); tecla comum no meio desfaz o pedido, como atalho (`HotkeyMonitor.swift`, `armingLatch` e `armingFinish`).
 
 Travou pela tecla de mãos-livres e tocou o gatilho principal: `(.latched,
 .down)` já encerra, como hoje. Nenhum caso especial.

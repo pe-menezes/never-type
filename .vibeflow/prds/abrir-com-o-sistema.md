@@ -50,6 +50,9 @@ instalação que não existe.
 - **Guarda de caminho:** recusa registrar se `Bundle.main.bundlePath` não for
   `/Applications/NeverType.app`, com mensagem dizendo o que fazer
   (`bash scripts/install.sh`). Ver Contexto técnico para o porquê.
+  > Superado em 2026-08-28: vale também `~/Applications/NeverType.app`, o
+  > recurso que o `install.sh` documenta para máquina sem `/Applications`
+  > gravável (`LoginItem.isInstalledLocation`).
 - Os quatro estados do `SMAppService.Status` refletidos em texto honesto:
   `enabled`, `notRegistered`, `notFound`, e `requiresApproval` — este último
   precisa de um item que abra os Ajustes do Sistema, igual ao que já existe para

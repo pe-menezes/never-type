@@ -9,15 +9,20 @@ confidence: inferred
 <!-- vibeflow:auto:start -->
 ## What
 
-Os oito scripts em `scripts/` seguem o mesmo esqueleto: mesmo modo estrito,
+Os scripts de shell em `scripts/` seguem o mesmo esqueleto: mesmo modo estrito,
 mesma resolução de raiz, mesmas quatro funções de saída, idempotência e
 verificação antes de destruir. Um script novo que não siga isso destoa na hora.
 
 ## Where
 
-`scripts/setup-bench.sh`, `bench.sh`, `record-fixture.sh`, `build-app.sh`,
-`fetch-model.sh`, `install.sh`, `verify-install.sh`, `update.sh` — os
-oito, sem exceção.
+São nove scripts de shell. Oito são executáveis e seguem o esqueleto sem
+exceção: `scripts/setup-bench.sh`, `bench.sh`, `record-fixture.sh`,
+`build-app.sh`, `fetch-model.sh`, `install.sh`, `verify-install.sh` e
+`update.sh`. O nono, `model-artifacts.sh`, é biblioteca carregada por `source`
+em `fetch-model.sh` e `setup-bench.sh`: só define funções que devolvem código
+de saída, e o modo estrito e as funções de saída são de quem o carrega. Os
+três em Python (`count-swift-warnings.py`, `test-count-swift-warnings.py` e
+`test-model-artifacts.py`) ficam fora deste padrão.
 
 ## The Pattern
 

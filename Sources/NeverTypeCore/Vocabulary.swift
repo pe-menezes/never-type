@@ -28,10 +28,17 @@ public final class Vocabulary {
 
     public private(set) var terms: [String] = []
     public private(set) var replacements: [Replacement] = []
+    /// What went wrong reading the file at launch, as one line for the log, or
+    /// `nil` when the file was fine or did not exist. Names files, never their
+    /// contents.
+    public private(set) var loadProblem: String?
+    /// False while an unreadable file could not be set aside: saving would
+    /// overwrite the only copy, so the lists live in memory until a restart.
+    private var canSave = true
 
-    public init(url: URL) {
+    public init(url: URL, unreadable: UnreadableFile = UnreadableFile()) {
         self.url = url
-        load()
+        load(unreadable)
     }
 
     // MARK: - Editing
@@ -90,14 +97,25 @@ public final class Vocabulary {
         var replacements: [Replacement]
     }
 
-    private func load() {
-        guard let data = try? Data(contentsOf: url),
-              let stored = try? JSONDecoder().decode(Stored.self, from: data) else { return }
-        terms = stored.terms
-        replacements = stored.replacements
+    private func load(_ unreadable: UnreadableFile) {
+        // An unreadable vocabulary starts empty, and the file is set aside
+        // first so the next edit does not erase the list the person built.
+        switch unreadable.load(Stored.self, from: url, what: "vocabulary") {
+        case .missing:
+            break
+        case .loaded(let stored):
+            terms = stored.terms
+            replacements = stored.replacements
+        case .setAside(let problem):
+            loadProblem = problem
+        case .blocked(let problem):
+            loadProblem = problem
+            canSave = false
+        }
     }
 
     private func save() {
+        guard canSave else { return }
         try? FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         guard let data = try? JSONEncoder().encode(Stored(terms: terms, replacements: replacements)) else { return }

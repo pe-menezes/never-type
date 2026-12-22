@@ -66,6 +66,9 @@ Acessibilidade). Zero é o alvo; cada ocorrência extra é um buraco no document
 - **Não** criar processo de release, versionamento ou changelog.
 - **Não** fazer o app baixar o modelo. O binário continua sem código de rede —
   é a restrição que justifica o projeto, e há check de DoD verificando isso.
+  > Superado em 2026-09-18: o app segue sem baixar o modelo, mas tem um código
+  > de rede, o `git fetch` que roda só no clique em `Check for Updates…`
+  > (`.vibeflow/decisions.md`, "Rede só no clique").
 - **Não** tentar automatizar concessão de permissão do TCC. Não é possível, e
   fingir que é produziria uma instalação que se declara pronta e não funciona.
 - **Não** dar suporte a Intel nem a macOS antigo. O `install.sh` já recusa os
@@ -100,6 +103,8 @@ O que já existe e o documento aproveita:
 **Restrição que molda tudo:** Acessibilidade não concedida faz o app abrir,
 mostrar ícone e não reagir à tecla — sem erro nenhum. É a armadilha nº 1 do
 projeto, e é o modo de falha mais provável de uma instalação nova.
+
+> Superado em 2026-08-30: sem Acessibilidade, a tecla não grava e abre um aviso com o caminho, "Open System Settings" em Privacidade e Segurança › Acessibilidade (`showAccessibilityRequiredAlert` em `main.swift`).
 
 ## Questões em aberto
 

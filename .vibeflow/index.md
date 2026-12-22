@@ -1,13 +1,14 @@
 # Project: NeverType
 > Analyzed: 2026-08-28
 > Stack: Swift 6 (SwiftPM, sem Xcode) + whisper.cpp estático + shell. macOS 14+, Apple Silicon.
-> Type: aplicativo nativo de menu bar (agente, sem janela) com ferramental de build e medição
+> Type: aplicativo nativo de menu bar (acessório, sem Dock, com três janelas: o painel flutuante, a do vocabulário e o painel que captura a tecla) com ferramental de build e medição
 > Suggested budget: ≤ 4 files per task
 
 ## Structure
 
 Ditado por voz com transcrição local. Segurar ⌘ direito grava, soltar transcreve
-e o texto é inserido onde o cursor estiver. Nenhuma chamada de rede em uso.
+e o texto é inserido onde o cursor estiver. Nenhuma chamada de rede em uso,
+salvo o `git fetch` que roda no clique em `Check for Updates…`.
 
 A lógica vive numa biblioteca (`NeverTypeCore`) porque um alvo executável do
 SwiftPM não é importável por um alvo de teste; o executável é só a casca que
@@ -27,8 +28,8 @@ Os artefatos pesados (`models/`, `vendor/`, `fixtures/`,
   inserção de texto, vocabulário, histórico de transcrições, tons do retorno
   auditivo e login item. É o que tem teste.
 - **`Sources/NeverType/`** — `NSApplication` acessória, ícone de bandeja, painel
-  flutuante de gravação, janela do vocabulário, ator dono do modelo. Orquestra,
-  não decide.
+  flutuante de gravação, janela do vocabulário, painel que captura a tecla, ator
+  dono do modelo. Orquestra, não decide.
 - **`Sources/CWhisper/`** — module map apontando para `vendor/whisper`.
 - **`Tests/NeverTypeCoreTests/`**: testes de comportamento em swift-testing.
 - **`scripts/`** — bancada de latência, build e assinatura, instalação,

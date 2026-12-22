@@ -86,7 +86,7 @@ Só para compilar. Não é dependência de execução.
 ## 2. Clonar e compilar
 
 ```bash
-git clone <url-do-repositório> nevertype && cd nevertype
+git clone https://github.com/pe-menezes/never-type.git nevertype && cd nevertype
 bash scripts/build-app.sh
 ```
 

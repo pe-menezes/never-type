@@ -20,8 +20,9 @@ what it is, what it requires and how to install it.
 - Switching keys in the middle of a hold discards that hold.
 - Two taps lock into hands-free, and the recording continues with the key up.
   One tap finishes and transcribes, Esc discards, and a regular key leaves the
-  recording running. A keystroke cancels only while the modifier is down, where
-  it means you were pressing a shortcut. A tap is a hold under 250 ms, and the
+  recording running. A keystroke or Esc cancels while the modifier is down,
+  where it means you were pressing a shortcut, and also in the 300 ms after a
+  first tap, with the key already up. A tap is a hold under 250 ms, and the
   second one has 300 ms to arrive.
 - Hands-free can be turned off, in its own item in the menu. Off, two taps no
   longer lock: the key records while it is held, the release finishes it, and a
@@ -50,11 +51,17 @@ what it is, what it requires and how to install it.
   waits for the mode to come back.
 - An empty transcription is dropped. The app writes one line to the log and
   leaves the history as it was.
-- Bluetooth headsets go into narrowband HFP (8 kHz) when the microphone opens,
-  and macOS cuts the music on top of it. The conversion up to 16 kHz works
+- Bluetooth headsets go into narrowband HFP (8 kHz) when their microphone
+  opens, and macOS cuts the music on top of it. So with a Bluetooth headset as
+  the default input and the lid open, NeverType records from the Mac's
+  built-in microphone on its own, without changing the system's choice
+  (`InputRouting.swift`; the cost that led to it is in `docs/pitfalls.md`,
+  "Opening a Bluetooth headset mic loses the start of dictation"). The headset
+  is the microphone only with the lid closed or its state unreadable, or on a
+  Mac with no built-in microphone. Then the conversion up to 16 kHz works
   (`upsamplesFromBluetoothHandsFreeRate`, in
-  `Tests/NeverTypeCoreTests/AudioRecorderTests.swift`). Recognition on 8 kHz
-  audio is worse, and the Mac's own microphone avoids the downgrade.
+  `Tests/NeverTypeCoreTests/AudioRecorderTests.swift`), and recognition on
+  8 kHz audio is worse.
 
 ### Choosing the key
 
@@ -101,8 +108,10 @@ NeverType mark. During recording, including hands-free, the mark's same three
 bars become a live waveform without changing thickness or position. Bars that
 do not move mean no sound is coming in, and the transcription will come back
 empty. After the release, the bars collapse into three moving dots in place and
-the mark's cursor stays unchanged while the model works. The menu bar uses the
-same identity.
+the mark's cursor stays unchanged while the model works. While it works, the
+orb's border fills clockwise from the top as the transcription advances, and it
+never runs backwards (`TranscriptionProgress.swift`); VoiceOver reads the same
+percentage. The menu bar uses the same identity.
 
 The pill stays on screen the whole time, idle included, and serves as a
 heartbeat, since a windowless app that dies leaves the screen looking exactly as
@@ -295,8 +304,10 @@ Quit NeverType             ⌘Q
   it again. And a player that takes longer than 3.5 s to go quiet after the
   pause looks like one the pause never reached, so it gets no play and stays
   paused until you press play. Only Spotify was measured, at ~2.3 s. A
-  Bluetooth headset cuts the music by itself when the microphone opens, as the
-  HFP note earlier in this file says.
+  Bluetooth headset cuts the music by itself only when it is the microphone,
+  which happens with the lid closed, when the Mac does not report whether the
+  lid is open, or with no built-in microphone, as the HFP note earlier in this
+  file says.
 - **Copy Last Transcription**: appears from the first transcription on, with the
   preview in the tooltip.
 - **History**: the last 30, most recent first, with the time and a 44-character
@@ -393,10 +404,13 @@ account and filesystem protections.
 | `last.wav` | the last dictation's audio, overwritten on every recording. Cancelling a dictation leaves no file. The transcription runs on the samples in memory, and the WAV is a debugging artifact |
 | `nevertype.log` | the session's diagnostics, truncated on every launch. It keeps the time and size of each transcription, never the text |
 | `vocabulario.json` | the terms and replacements you entered |
+| `historico.unreadable-<date>.json`, `vocabulario.unreadable-<date>.json` | a history or vocabulary that existed and could not be read at launch, renamed aside before anything was saved over it, with the date and time it was found. The list starts empty. If the rename fails, the original stays where it was and nothing is saved over it until the app quits |
+| `.instance.lock` | an empty file held locked while the app runs, so a second copy quits at launch |
 | `models/` | the model, 547 MB, and its local `.sha256` receipt |
 
-**Clear History** deletes `historico.json` and `last.wav`, the two files that
-hold what you said.
+**Clear History** deletes `historico.json`, the set-aside
+`historico.unreadable-*.json` and `last.wav`, the files that hold what you said.
+A set-aside vocabulary stays.
 
 Outside that folder, `UserDefaults` holds nine keys: the trigger, hands-free
 and its second key, the sounds toggle, the pill's position and whether it is
@@ -431,9 +445,8 @@ reading as this one. MediaRemote talks to `mediaremoted` over XPC. Measured on
 process holding a pause command listed no socket of either kind. The sources
 import AVFoundation, AppKit, Carbon.HIToolbox, CoreAudio, CoreGraphics,
 Foundation, ServiceManagement, `os` and the bundled CWhisper, `Package.swift`
-declares no external package, and the three `Data(contentsOf:)` calls read
-`vocabulario.json`, `historico.json` and a test fixture from disk.
-a test fixture from disk.
+declares no external package, and the one `Data(contentsOf:)` call, in
+`UnreadableFile.swift`, reads `vocabulario.json` and `historico.json` from disk.
 
 A Definition of Done item on each spec covers the claim, in the sources and in
 the binary. CI builds the app and runs the suite, and it runs neither of those
@@ -494,6 +507,7 @@ across rebuilds.
 | Model | Whisper `large-v3-turbo`, quantized (q5_0), 547 MB. Loaded once at launch and warmed up on one second of silence, so each dictation pays the inference alone |
 | Engine | [whisper.cpp](https://github.com/ggml-org/whisper.cpp), statically compiled, Metal backend |
 | Capture | `AVAudioEngine`, converted to 16 kHz mono |
+| Voice detection | Silero VAD (`ggml-silero-v6.2.0.bin`, 864 KB), shipped inside the app bundle. whisper.cpp cuts the silence out before the model sees the audio, so a quiet tail does not come back as invented words (`Transcriber.swift`) |
 | Global key | `NSEvent` global monitor in listen mode, for the modifier keys and the extra mouse buttons alike, and the event still reaches the application |
 | Insertion | clipboard + synthetic ⌘V, with the focused element checked first |
 | Language | `"pt"`, fixed in `Transcriber.swift`. Another language means editing that line and rebuilding |

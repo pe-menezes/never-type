@@ -34,10 +34,17 @@ public final class TranscriptHistory {
     /// Most recent first: it is the order the menu shows and the one "the last"
     /// is read in.
     public private(set) var entries: [TranscriptEntry] = []
+    /// What went wrong reading the file at launch, as one line for the log, or
+    /// `nil` when the file was fine or did not exist. Names files, never their
+    /// contents.
+    public private(set) var loadProblem: String?
+    /// False while an unreadable file could not be set aside: saving would
+    /// overwrite the only copy, so the list lives in memory until a restart.
+    private var canSave = true
 
-    public init(url: URL) {
+    public init(url: URL, unreadable: UnreadableFile = UnreadableFile()) {
         self.url = url
-        load()
+        load(unreadable)
     }
 
     public var last: TranscriptEntry? { entries.first }
@@ -58,19 +65,35 @@ public final class TranscriptHistory {
         // Removes the file, not just the contents: an empty file named like a
         // history still says a history existed.
         try? FileManager.default.removeItem(at: url)
+        // A set-aside unreadable history is one more copy of what the person
+        // said, and "Clear History" promises none is left.
+        for copy in UnreadableFile.setAsideCopies(of: url) {
+            try? FileManager.default.removeItem(at: copy)
+        }
+        // With the blocking file gone there is nothing left to overwrite.
+        if !FileManager.default.fileExists(atPath: url.path) { canSave = true }
     }
 
     // MARK: - Disk
 
-    private func load() {
-        guard let data = try? Data(contentsOf: url) else { return }
-        // An unreadable history cannot crash the app nor erase what comes after:
-        // it starts empty and the first save overwrites it.
-        guard let decoded = try? JSONDecoder().decode([TranscriptEntry].self, from: data) else { return }
-        entries = Array(decoded.prefix(Self.limit))
+    private func load(_ unreadable: UnreadableFile) {
+        // An unreadable history cannot crash the app: it starts empty, and the
+        // file is set aside first so the next save does not erase it.
+        switch unreadable.load([TranscriptEntry].self, from: url, what: "history") {
+        case .missing:
+            break
+        case .loaded(let decoded):
+            entries = Array(decoded.prefix(Self.limit))
+        case .setAside(let problem):
+            loadProblem = problem
+        case .blocked(let problem):
+            loadProblem = problem
+            canSave = false
+        }
     }
 
     private func save() {
+        guard canSave else { return }
         try? FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         guard let data = try? JSONEncoder().encode(entries) else { return }

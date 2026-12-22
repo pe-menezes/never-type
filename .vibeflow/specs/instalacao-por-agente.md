@@ -72,6 +72,9 @@ Três arquivos.
 - **Não** notarizar, publicar cask, versionar release ou escrever changelog. A
   compilação local torna os quatro desnecessários; ver Decisão 1.
 - **Não** fazer o app baixar o modelo. O binário continua sem código de rede.
+  > Superado em 2026-09-18: o app segue sem baixar o modelo, mas tem um código
+  > de rede, o `git fetch` que roda só no clique em `Check for Updates…`
+  > (`.vibeflow/decisions.md`, "Rede só no clique").
 - **Não** tentar automatizar concessão de TCC. Não dá, e fingir que dá produz
   instalação que se declara pronta e não funciona — que é o defeito que este
   projeto mais combate.
@@ -142,6 +145,8 @@ uma instrução para o agente redigir. Motivo: a Acessibilidade é a armadilha n
 do projeto — sem ela o app abre, mostra ícone e não reage à tecla, sem erro
 nenhum. Uma explicação improvisada que não deixe isso claro produz exatamente a
 instalação silenciosamente quebrada que o documento existe para evitar.
+
+> Superado em 2026-08-30: sem Acessibilidade, a tecla não grava e abre um aviso com o caminho, "Open System Settings" em Privacidade e Segurança › Acessibilidade (`showAccessibilityRequiredAlert` em `main.swift`).
 
 ## Padrões aplicáveis
 
