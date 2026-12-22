@@ -86,6 +86,7 @@ patterns:
 | `Sources/NeverType/main.swift` | Delegate, ator do modelo, trava de instância; responde ao ciclo do ditado pela extensão `DictationSurroundings`, que só repassa |
 | `Sources/NeverTypeCore/DictationCycle.swift` | O ciclo do ditado: gravar, transcrever, entregar e cada falha, sob teste de comportamento com um app falso |
 | `Sources/NeverTypeCore/AudioRecorder.swift` | `Resampler`, `RecordingSink` (memória antes do disco, `RecordingEnd`) e o gravador; fila serial dona do estado |
+| `Sources/NeverTypeCore/AudioComponents.swift` | Pede a lista de componentes de áudio na abertura, fora da main, para o primeiro ditado não esperar a varredura do sistema (1.527 ms medidos em 2026-12-22); escreve `audio components: ready in N ms` no log |
 | `Sources/NeverTypeCore/KeptAudio.swift` | Onde fica o áudio pelo que aconteceu com ele (`recording.wav`, `last.wav`, `pending/`), a recuperação na abertura e o conserto do cabeçalho WAV (`WAVHeader.repair`) |
 | `Sources/NeverTypeCore/Transcriber.swift` | `ModelStore` e a ponte com o whisper.cpp; enumeração de backends |
 | `Sources/NeverTypeCore/TextInjector.swift` | Inserção via área de transferência, com retrato e devolução |

@@ -417,11 +417,13 @@ struct MenuLayoutTests {
         ], "the resting icon is what the Core rule says, drawn as it says, with the failure the cycle shows:\n\(resting)")
     }
 
-    /// Launch, whole: the lock, the status item, the monitor and the pill,
-    /// then the permissions (the line, the prompts in their order with the
-    /// system reads, the redraw by the rule, the line again and the watch) and
-    /// the model load ending by the Core rule. Audit M10 moved the watch into
-    /// the model's failure branch, and the case of 08:28 went unwatched.
+    /// Launch, whole: the lock, the log, the audio component lookup off the
+    /// main thread (`AudioComponentsTests`), the status item, the monitor and
+    /// the pill, then the permissions (the line, the prompts in their order
+    /// with the system reads, the redraw by the rule, the line again and the
+    /// watch) and the model load ending by the Core rule. Audit M10 moved the
+    /// watch into the model's failure branch, and the case of 08:28 went
+    /// unwatched.
     ///
     /// Held from the first line to the last. Reaudit 2 of part 1b: with a
     /// window of lines found by an anchor, an exit or an always-false `if`
@@ -441,6 +443,10 @@ struct MenuLayoutTests {
             "return",
             "}",
             "let ranBefore = startLog()",
+            "Task {",
+            "let line = await AudioComponents.warmUp()",
+            "self.log(line)",
+            "}",
             "history = TranscriptHistory(url: Self.historyURL)",
             "vocabulary = Vocabulary(url: Self.vocabularyURL)",
             "for problem in [history.loadProblem, vocabulary.loadProblem] {",
