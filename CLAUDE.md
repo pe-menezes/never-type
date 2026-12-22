@@ -73,13 +73,15 @@ swift build && swift test     # swift-testing
 bash scripts/install.sh       # the one install command: builds, gets the model,
                               # installs into /Applications and opens the app
 python3 scripts/test-install-scripts.py   # the install scripts, against 127.0.0.1
+python3 scripts/test-install-audit.py     # the same, when a run is cut short
 bash scripts/bench.sh         # measures latency and quality per model
 ```
 
 The install tests never run the real scripts: they run copies with the pinned
 address, SHA-256 and `/Applications` swapped, and stubs for `pgrep`, `pkill`,
-`open`, `codesign` and `security`, so they are safe on a Mac whose NeverType is
-in use.
+`open`, `codesign`, `security`, `defaults`, `ioreg` and `mktemp`, so they are
+safe on a Mac whose NeverType is in use. A script that calls one of those by its
+full path, or calls `killall` or `launchctl`, is refused before it is copied.
 
 Outside version control and rebuildable: `models/` (empty for most people: it is
 where a model brought from another Mac goes, checked against the SHA-256 pinned

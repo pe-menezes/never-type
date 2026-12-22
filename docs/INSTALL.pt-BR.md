@@ -156,8 +156,12 @@ quantos bytes vieram. Há duas saídas:
    **Pergunte**. A conversão dá exatamente os bytes que o Hugging Face publica,
    então o checksum fixado aceita.
 
-Se o bloqueado for o GitHub, o download do `cmake` falha do mesmo jeito, e a
-mensagem diz para rodar de novo ou instalar um `cmake` e pô-lo no `PATH`.
+O download do `cmake` pode falhar sozinho: ele é uma release do GitHub, e o
+download de uma release vai para outro endereço do GitHub, diferente daquele de
+onde você clonou este repositório. A mensagem diz então para rodar de novo o
+mesmo comando ou pôr um `cmake` seu no `PATH`. A fonte do whisper.cpp vem do
+`github.com`, como este repositório, então uma rede que deixou você cloná-lo
+deixa passar também.
 
 ## 4. Conceder permissões
 

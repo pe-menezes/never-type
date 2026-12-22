@@ -26,8 +26,18 @@ cmake_package_checks_out() {
 #
 # The package stays in the cache, checked on every use, because it is 89 MB
 # and a rebuild of vendor/ would download it again. What does not check out is
-# deleted and downloaded again. The extracted tree, 276 MB, lives only in the
-# folder the caller passes, which the caller removes on exit.
+# deleted and downloaded again, and if it cannot be deleted this fails and
+# names it: with the delete unchecked, a package with other bytes in a cache
+# the person cannot write in would be extracted and run. Only a package checked
+# in this same call is extracted.
+#
+# The cache folder is created and checked before the download, so a cache the
+# person cannot write in fails without 89 MB coming down first. The download
+# goes into the folder the caller passes, which the caller removes on exit,
+# signal included; only the checked package moves into the cache. A partial
+# kept in the cache under a temporary name would be left there by every Ctrl-C,
+# up to 89 MB each time. The extracted tree, 276 MB, lives in the caller's
+# folder too.
 locate_cmake() {
   local cache="$1" work="$2" archive partial reason rc
   CMAKE_BIN=""
@@ -36,13 +46,17 @@ locate_cmake() {
     return 0
   fi
   archive="$cache/$CMAKE_ARCHIVE"
-  if [ -f "$archive" ] && ! cmake_package_checks_out "$archive"; then
-    printf '  !  %s does not match its sha256; downloading it again\n' "$archive" >&2
-    rm -f "$archive"
-  fi
-  if [ ! -f "$archive" ]; then
-    mkdir -p "$cache" || { CMAKE_ERROR="could not create $cache"; return 1; }
-    partial="$(mktemp "$cache/.cmake.XXXXXX")" || { CMAKE_ERROR="could not write in $cache"; return 1; }
+  if ! cmake_package_checks_out "$archive"; then
+    if [ -e "$archive" ]; then
+      printf '  !  %s does not match its sha256; downloading it again\n' "$archive" >&2
+      if ! rm -f "$archive" 2>/dev/null || [ -e "$archive" ]; then
+        CMAKE_ERROR="$archive does not match its sha256 and could not be deleted. Nothing was run from it: delete $archive and run again"
+        return 1
+      fi
+    fi
+    mkdir -p "$cache" 2>/dev/null && [ -w "$cache" ] \
+      || { CMAKE_ERROR="cannot write in $cache, where the cmake package is kept. Nothing was downloaded"; return 1; }
+    partial="$work/$CMAKE_ARCHIVE.partial"
     printf '==> Downloading cmake 4.5.2 from Kitware (89 MB), since there is none on the PATH\n' >&2
     # Same limits as fetch-model.sh: 30 s for a connection that does not
     # open, 60 s with no byte for one that stalled, none for a slow one.
@@ -60,7 +74,8 @@ locate_cmake() {
       rm -f "$partial"
       return 1
     fi
-    mv "$partial" "$archive" || { rm -f "$partial"; CMAKE_ERROR="could not move the cmake package into $cache"; return 1; }
+    mv "$partial" "$archive" 2>/dev/null \
+      || { rm -f "$partial"; CMAKE_ERROR="could not move the cmake package into $cache"; return 1; }
   fi
   tar -xzf "$archive" -C "$work" || { CMAKE_ERROR="could not extract $archive"; return 1; }
   # The package holds a single folder, and the program sits in its CMake.app.

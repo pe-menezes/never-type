@@ -78,8 +78,10 @@ de origem de onde foi compilado e diz se há versão mais nova. Nada checa por
 timer nem ao abrir. Aplicar a atualização abre o Terminal e roda
 `scripts/update.sh` lá; o app nunca se atualiza por dentro. Os scripts de
 instalação e atualização baixam código-fonte, o pacote fixado do `cmake` e o
-arquivo do modelo quando você os executa, cada um conferido contra um commit ou
-SHA-256 fixado.
+arquivo do modelo quando você os executa: a fonte do whisper.cpp é conferida
+contra um commit fixado, e o pacote do `cmake` e o modelo contra um SHA-256
+fixado. A versão nova do próprio NeverType vem do repositório dele, sem essa
+conferência.
 
 O NeverType guarda as últimas 30 transcrições, o áudio do último ditado, o
 áudio de cada ditado cuja transcrição falhou (guardado até o **Transcribe

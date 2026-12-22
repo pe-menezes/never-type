@@ -228,8 +228,10 @@ build_whisper_static() {
   # Only here, where whisper.cpp has to compile: a build that reuses vendor/
   # needs no cmake, and downloads nothing.
   CMAKE_WORK="$(mktemp -d)"
+  # The same command, not this script by name: install.sh and update.sh call
+  # it too, and running build-app.sh alone would leave the app unswapped.
   locate_cmake "$REPO_ROOT/.cache" "$CMAKE_WORK" || fail "$CMAKE_ERROR.
-      Run bash scripts/build-app.sh again, or install cmake yourself and put it on the PATH."
+      Run the same command again, or install cmake yourself and put it on the PATH."
   ok "cmake at $CMAKE_BIN"
   local src="$REPO_ROOT/.cache/whisper-src" build="$REPO_ROOT/.cache/whisper-static"
   local log="$REPO_ROOT/.cache/whisper-build.log"

@@ -1,18 +1,17 @@
 #!/usr/bin/env python3
-"""Audit probes for the one-command install, on top of test-install-scripts.py.
+"""The install scripts when a run does not go the plain way.
 
-Same ground rules as that file, whose ScriptCase this one loads: each probe runs
-copies of the scripts in a temporary folder with a temporary HOME, the pinned
-address, sha256 and /Applications swapped in the copy, the system PATH plus
-stubs, and a server on 127.0.0.1. Before anything runs, the commands that would
-reach the installed app, the signing keychain or the machine identity resolve to
-stubs. Nothing here downloads from the internet.
+Same ground rules as test-install-scripts.py, whose ScriptCase this file loads:
+each test runs copies of the scripts in a temporary folder with a temporary
+HOME, the pinned address, sha256 and /Applications swapped in the copy, the
+system PATH plus stubs, and a server on 127.0.0.1. Nothing here downloads from
+the internet.
 
-What these add: an interrupted run (Ctrl-C, a closed terminal, a kill), two runs
-at once, a cached cmake package that cannot be deleted, the first install on a
-machine, paths with spaces, accents, `&` and quotes, and an update driven by
-scripts/update.sh, which this change did not touch and which calls three of the
-scripts it changed.
+What these cover: a run cut short (Ctrl-C, a closed terminal, a kill), two runs
+at once, a model folder and a cmake cache the person cannot write in, the first
+install on a machine, a build that gets past whisper.cpp, paths with spaces,
+accents, `&` and quotes, and an update driven by scripts/update.sh, which calls
+build-app.sh, install.sh and verify-install.sh after its pull.
 """
 import hashlib
 import importlib.util
@@ -37,17 +36,6 @@ MODEL_NAME = base.MODEL_NAME
 FIXTURE = base.FIXTURE
 CMAKE_ARCHIVE = base.CMAKE_ARCHIVE
 CMAKE_ARCHIVE_SHA256 = base.CMAKE_ARCHIVE_SHA256
-# Beyond the executor's five: the update reads the plist with `defaults`, and
-# build-app.sh derives the keychain password from `ioreg`. Stubbed, so no probe
-# reads this machine's identity or prints anything derived from it.
-#
-# And `mktemp`, which only gets a folder: on macOS `mktemp -d` with no template
-# ignores TMPDIR and uses the per-user temporary folder (measured 2026-12-22:
-# `env TMPDIR=<folder>/ mktemp -d` answered /var/folders/.../T/tmp.XXXX). Then
-# the extracted cmake and the certificate folder land outside the test's
-# folder, where an assertion on TMPDIR cannot see them. The stub passes every
-# call through, and gives `mktemp -d` a template inside TMPDIR.
-STUBBED = base.STUBBED + ('defaults', 'ioreg', 'mktemp')
 WAIT_CEILING = 30
 # What a frozen cmake download sends before it stops. Large enough that curl's
 # write buffer reaches the file (the 200-byte fixture package stays in it), and
@@ -123,25 +111,6 @@ class AuditCase(base.ScriptCase):
         super().setUp()
         self.server = AuditServer()
         self.addCleanup(self.server.close)
-        base.write_executable(self.stubs / 'defaults', 'exit 1')
-        base.write_executable(self.stubs / 'ioreg',
-                              'echo \'    "IOPlatformUUID" = "00000000-0000-4000-8000-000000000000"\'')
-        base.write_executable(self.stubs / 'mktemp', '''
-if [ "$#" -eq 1 ] && [ "$1" = -d ]; then
-  exec /usr/bin/mktemp -d "${TMPDIR%/}/tmp.XXXXXXXXXX"
-fi
-exec /usr/bin/mktemp "$@"''')
-
-    def check_stubs(self):
-        resolved = subprocess.run(
-            [BASH, '-c', 'for c in "$@"; do command -v "$c"; done', 'probe', *STUBBED],
-            env=self.env, capture_output=True, text=True).stdout.split()
-        self.assertEqual(resolved, [str(self.stubs / c) for c in STUBBED],
-                         'a command would reach the real system')
-
-    def run_script(self, name, *args):
-        self.check_stubs()
-        return super().run_script(name, *args)
 
     def spawn(self, name):
         """Starts a script in a session of its own, as a terminal would run it."""
@@ -232,6 +201,10 @@ class FetchModelAuditTests(AuditCase):
         self.assertEqual(self.dest.read_bytes(), b'previous installation')
         self.assertEqual(self.leftovers(self.model_dir), [MODEL_NAME])
         self.assertEqual(self.server.hits, [])
+        tail = base.last_error(out)
+        self.assertIn('cannot write in %s' % self.model_dir, tail)
+        self.assertIn('Nothing was changed', tail)
+        self.assertNotIn('mkstemp', out)
 
 
 class PinnedCmakeAuditTests(AuditCase):
@@ -270,12 +243,30 @@ class PinnedCmakeAuditTests(AuditCase):
         self.addCleanup(self.cache.chmod, 0o755)
         code, out = self.resolve()
         self.assertNotIn('unverified cmake', out)
+        self.assertNotIn('fake cmake', out)
         self.assertNotEqual(code, 0, out)
-        self.assertIn('reason=', out)
+        reason = out[out.index('reason='):]
+        self.assertIn('delete %s' % self.archive_path, reason)
+        self.assertEqual(self.server.hits, [], 'downloaded with nowhere to keep it')
+        self.assertEqual(self.leftovers(self.work), [], 'the package that does not check out was extracted')
+
+    def test_a_cache_without_write_permission_fails_before_the_download(self):
+        # 89 MB downloaded only to fail on the move is the cost this avoids.
+        self.server.routes['/cmake.tar.gz'] = ('body', 200, CMAKE_ARCHIVE, 'application/gzip')
+        self.copy_library(self.server.base + '/cmake.tar.gz')
+        self.cache.chmod(0o555)
+        self.addCleanup(self.cache.chmod, 0o755)
+        code, out = self.resolve()
+        self.assertNotEqual(code, 0, out)
+        self.assertNotIn('fake cmake', out)
+        reason = out[out.index('reason='):]
+        self.assertIn(str(self.cache), reason)
+        self.assertEqual(self.server.hits, [], 'downloaded into a cache it cannot keep')
+        self.assertEqual(self.leftovers(self.work), [])
 
 
-class BuildAppAuditTests(AuditCase):
-    """scripts/build-app.sh: the EXIT trap on the paths the executor's tests leave out."""
+class BuildAppAuditCase(AuditCase):
+    """build-app.sh with a keychain stub that behaves like the real one."""
 
     def setUp(self):
         super().setUp()
@@ -314,41 +305,41 @@ exit 0''')
         self.assertEqual(calls[-1], 'security lock-keychain', '%s\n%s' % (calls, out))
         self.assertEqual(self.leftovers(self.tmpdir), [], 'something stayed in TMPDIR:\n' + out)
 
+    def wait_for_cmake_download(self, proc):
+        """Until the cmake download has bytes on disk, wherever it writes them."""
+        deadline = time.monotonic() + WAIT_CEILING
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                self.fail('the script ended before the download started:\n' + proc.stdout.read())
+            for folder in (self.cache, self.tmpdir):
+                for entry in folder.rglob('*'):
+                    if entry.is_file() and entry.stat().st_size > 0 and 'whisper-src' not in entry.parts:
+                        return entry
+            time.sleep(0.05)
+        os.killpg(proc.pid, signal.SIGKILL)
+        self.fail('no cmake download with bytes in %s or %s' % (self.cache, self.tmpdir))
+
+
+class BuildAppAuditTests(BuildAppAuditCase):
+    """build-app.sh cut short in the cmake download, and on the first install."""
+
     def test_an_interrupted_cmake_download_locks_the_keychain_and_removes_the_extraction_folder(self):
         self.existing_identity()
         self.server.routes['/cmake.tar.gz'] = ('stall', STALLED_PACKAGE)
         self.library(self.server.base + '/cmake.tar.gz')
         for name, sig in INTERRUPTIONS.items():
             with self.subTest(interruption=name):
-                # The partial is a finding of its own (below); each case
-                # starts without one, and without what an earlier case left.
-                for entry in self.cache.iterdir():
-                    if entry.name.startswith('.cmake.'):
-                        entry.unlink()
-                for entry in self.tmpdir.iterdir():
-                    shutil.rmtree(entry)
                 self.log.write_text('')
                 proc = self.spawn('build-app.sh')
-                self.wait_for_partial(self.cache, '.cmake.', proc)
+                self.wait_for_cmake_download(proc)
                 os.killpg(proc.pid, sig)
                 code, out = self.finish(proc)
                 self.assertNotEqual(code, 0, out)
                 self.assert_locked_and_clean(out)
-
-    @unittest.expectedFailure
-    def test_an_interrupted_cmake_download_leaves_no_partial_package_in_the_cache(self):
-        # Low finding of the audit: locate_cmake removes its partial on every
-        # failure it sees, and a signal is not one of them. The hidden file has
-        # a new name each run, so nothing ever removes it.
-        self.existing_identity()
-        self.server.routes['/cmake.tar.gz'] = ('stall', STALLED_PACKAGE)
-        self.library(self.server.base + '/cmake.tar.gz')
-        proc = self.spawn('build-app.sh')
-        self.wait_for_partial(self.cache, '.cmake.', proc)
-        os.killpg(proc.pid, signal.SIGINT)
-        code, out = self.finish(proc)
-        self.assertNotEqual(code, 0, out)
-        self.assertEqual(self.leftovers(self.cache), ['whisper-src'])
+                # Up to 89 MB per interrupted run, under a new name each time
+                # if it sat in the cache: only the checked package goes there.
+                self.assertEqual(self.leftovers(self.cache), ['whisper-src'],
+                                 'a partial download stayed in the cache:\n' + out)
 
     def test_first_install_on_the_machine_with_a_failed_cmake_download_locks_and_leaves_no_key(self):
         self.server.routes['/cmake.tar.gz'] = ('body', 403, b'Forbidden\n', 'text/plain')
@@ -378,19 +369,14 @@ esac
 ''')
 
 
-class BuildAppToTheEndAuditTests(BuildAppAuditTests):
+class BuildAppToTheEndAuditTests(BuildAppAuditCase):
     """build-app.sh past the whisper.cpp commit check, which a stubbed git answers.
 
-    The executor's tests and the ones above all end inside build_whisper_static.
-    These end after it returned: at the last line, and on a plain command that
-    fails under `set -e`, which is where a CMAKE_WORK that lived only inside the
-    function would no longer be seen by the EXIT trap.
+    The other build-app.sh tests end inside build_whisper_static, where a
+    CMAKE_WORK local to the function is still visible to the EXIT trap. These
+    end after it returned: at the last line, and on a plain command that fails
+    under `set -e`.
     """
-
-    # Only the methods below: the inherited ones already ran in the parent.
-    test_an_interrupted_cmake_download_locks_the_keychain_and_removes_the_extraction_folder = None
-    test_an_interrupted_cmake_download_leaves_no_partial_package_in_the_cache = None
-    test_first_install_on_the_machine_with_a_failed_cmake_download_locks_and_leaves_no_key = None
 
     def setUp(self):
         super().setUp()
@@ -511,14 +497,14 @@ echo new > "$root/build/NeverType.app/Contents/marker"''')
 
 
 class UpdateAuditTests(AuditCase):
-    """scripts/update.sh, unchanged, running the changed scripts after its pull."""
+    """scripts/update.sh, running install.sh and verify-install.sh after its pull."""
 
     def setUp(self):
         super().setUp()
         self.env.update({
             'GIT_CONFIG_NOSYSTEM': '1',
-            'GIT_AUTHOR_NAME': 'audit', 'GIT_AUTHOR_EMAIL': 'audit@example.invalid',
-            'GIT_COMMITTER_NAME': 'audit', 'GIT_COMMITTER_EMAIL': 'audit@example.invalid',
+            'GIT_AUTHOR_NAME': 'test', 'GIT_AUTHOR_EMAIL': 'test@example.invalid',
+            'GIT_COMMITTER_NAME': 'test', 'GIT_COMMITTER_EMAIL': 'test@example.invalid',
         })
         # The app comes back up when it is opened, so verify-install.sh sees it.
         base.write_executable(self.stubs / 'open',

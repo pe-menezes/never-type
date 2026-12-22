@@ -5,7 +5,11 @@ Each test copies the scripts it runs into a temporary repository and swaps, in
 the copy only, the pinned address and sha256 for those of a small fixture
 served from 127.0.0.1, and /Applications for a temporary folder. Before running,
 it checks that every swap happened and that the commands that would reach the
-real app (pgrep, pkill, open, codesign, security) resolve to stubs. The scripts
+real app, the signing keychain or this machine's identity (pgrep, pkill, open,
+codesign, security, defaults, ioreg) resolve to stubs, as does mktemp, so that
+every temporary lands where the test looks. A script that calls one of those by
+its full path, or calls killall or launchctl, is refused before it is copied:
+the PATH would not catch it. The scripts
 run under /bin/bash with only the system folders on the PATH, which is what a
 Mac with the Command Line Tools and nothing else has: /bin/bash there is 3.2,
 where an empty array under `set -u` aborts.
@@ -34,7 +38,25 @@ PINNED_MODEL_SHA256 = '394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a5
 PINNED_CMAKE_URL = ('https://github.com/Kitware/CMake/releases/download/v4.5.2/'
                     'cmake-4.5.2-macos-universal.tar.gz')
 PINNED_CMAKE_SHA256 = '55d0cc30ab949dfa074a84cce5b90b45554ed035e032cd6470bc8dae09e86778'
-STUBBED = ('pgrep', 'pkill', 'open', 'codesign', 'security')
+STUBBED = ('pgrep', 'pkill', 'open', 'codesign', 'security', 'defaults', 'ioreg', 'mktemp')
+# A stubbed command in command position, called by its full path: at the start
+# of a line, after `;`, `&`, `|`, `(`, a backquote or a keyword that runs what
+# follows. `-T /usr/bin/codesign` in build-app.sh is an argument and passes.
+FULL_PATH_CALL = re.compile(
+    r'(?:^|[;&|(`]|\b(?:then|do|else|exec|command|env|nohup|sudo|xargs|time)\s)\s*["\']?/[^\s"\']*/(%s)\b'
+    % '|'.join(STUBBED), re.MULTILINE)
+NEVER_CALLED = re.compile(r'\b(killall|launchctl)\b')
+
+
+def reaches_the_system(text):
+    """The lines of a script that would get past the stubs on the PATH."""
+    found = []
+    for number, line in enumerate(text.splitlines(), 1):
+        if line.lstrip().startswith('#'):
+            continue
+        if FULL_PATH_CALL.search(line) or NEVER_CALLED.search(line):
+            found.append('%d: %s' % (number, line.strip()))
+    return found
 
 FIXTURE = b'lmgg' + bytes(range(256)) * 64
 FIXTURE_SHA256 = hashlib.sha256(FIXTURE).hexdigest()
@@ -198,6 +220,22 @@ case "$1" in
   find-identity) echo '  1) 0000 "NeverType Local Signing"' ;;
   list-keychains) echo "    \\"$HOME/Library/Keychains/nevertype-signing.keychain-db\\"" ;;
 esac''')
+        # build-app.sh derives the keychain password from the hardware UUID,
+        # and the security stub logs its arguments: with the real ioreg, this
+        # Mac's password would land in the log and in a failure message.
+        write_executable(self.stubs / 'ioreg',
+                         'echo \'    "IOPlatformUUID" = "00000000-0000-4000-8000-000000000000"\'')
+        # update.sh reads the installed app's plist.
+        write_executable(self.stubs / 'defaults', 'exit 1')
+        # On macOS `mktemp -d` with no template ignores TMPDIR (measured
+        # 2026-12-22: `env TMPDIR=<folder>/ mktemp -d` answered
+        # /var/folders/.../T/tmp.XXXX), so the extracted cmake and the
+        # certificate folder would land where no assertion looks.
+        write_executable(self.stubs / 'mktemp', '''
+if [ "$#" -eq 1 ] && [ "$1" = -d ]; then
+  exec /usr/bin/mktemp -d "${TMPDIR%/}/tmp.XXXXXXXXXX"
+fi
+exec /usr/bin/mktemp "$@"''')
         self.env = {
             'HOME': str(self.home),
             'TMPDIR': str(self.tmpdir) + '/',
@@ -207,9 +245,11 @@ esac''')
             'LANG': 'en_US.UTF-8',
         }
 
-    def copy(self, name):
+    def copy(self, name, source=SCRIPTS):
+        reaching = reaches_the_system((source / name).read_text())
+        self.assertEqual(reaching, [], '%s would reach the real system past the stubs' % name)
         target = self.repo / 'scripts' / name
-        shutil.copy(SCRIPTS / name, target)
+        shutil.copy(source / name, target)
         target.chmod(0o755)
         return target
 
@@ -225,12 +265,15 @@ esac''')
         self.assertIn(str(self.apps), target.read_text())
         return target
 
-    def run_script(self, name, *args):
+    def check_stubs(self):
         resolved = subprocess.run(
             [BASH, '-c', 'for c in "$@"; do command -v "$c"; done', 'probe', *STUBBED],
             env=self.env, capture_output=True, text=True).stdout.split()
         self.assertEqual(resolved, [str(self.stubs / c) for c in STUBBED],
                          'a command would reach the real system')
+
+    def run_script(self, name, *args):
+        self.check_stubs()
         result = subprocess.run([BASH, str(self.repo / 'scripts' / name), *args], env=self.env,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         return result.returncode, re.sub(r'\x1b\[[0-9;]*m', '', result.stdout)
@@ -243,7 +286,7 @@ esac''')
 
 
 class FetchModelTests(ScriptCase):
-    """scripts/fetch-model.sh, item 1 of the brief."""
+    """scripts/fetch-model.sh: only the pinned bytes reach the app's model folder."""
 
     def test_installed_model_with_the_pinned_sha256_is_kept_without_network(self):
         self.copy_fetch_model(self.server.base + '/model')
@@ -343,7 +386,7 @@ class FetchModelTests(ScriptCase):
 
 
 class InstallTests(ScriptCase):
-    """scripts/install.sh, item 2 of the brief."""
+    """scripts/install.sh: nothing is quit or replaced until the model is in place."""
 
     def setUp(self):
         super().setUp()
@@ -409,7 +452,7 @@ echo new > "$root/build/NeverType.app/Contents/marker"''')
 
 
 class PinnedCmakeTests(ScriptCase):
-    """scripts/pinned-cmake.sh, item 3 of the brief."""
+    """scripts/pinned-cmake.sh: the cmake on the PATH, or the pinned package."""
 
     def setUp(self):
         super().setUp()
@@ -533,7 +576,10 @@ class BuildAppCmakeTests(ScriptCase):
         self.assertNotEqual(code, 0, out)
         tail = last_error(out)
         self.assertIn('403', tail)
-        self.assertIn('Run bash scripts/build-app.sh again', tail)
+        # install.sh may be the one that called it, so the way out is the
+        # command the person ran, not build-app.sh by name.
+        self.assertIn('Run the same command again', tail)
+        self.assertNotIn('bash scripts/build-app.sh', tail)
         self.assertIn('install cmake yourself', tail)
         self.assertNotIn('brew install', out)
         self.assert_locked_and_clean(out)
@@ -546,11 +592,13 @@ class BuildAppCmakeTests(ScriptCase):
         self.assertNotEqual(code, 0, out)
         self.assertIn('is not the expected commit', out)
         self.assertEqual(self.server.hits, ['/cmake.tar.gz'])
+        # Extracted where assert_locked_and_clean looks, or that check proves nothing.
+        self.assertIn('cmake at %s/' % self.tmpdir, out)
         self.assert_locked_and_clean(out)
 
 
 class VerifyInstallTests(ScriptCase):
-    """scripts/verify-install.sh, item 4 of the brief."""
+    """scripts/verify-install.sh: a bad model sends to fetch-model.sh alone."""
 
     def setUp(self):
         super().setUp()
@@ -588,6 +636,46 @@ class VerifyInstallTests(ScriptCase):
         code, out = self.run_script('verify-install.sh')
         self.assertEqual(code, 0, out)
         self.assertIn('valid (450 MB)', self.model_section(out))
+
+
+class CopyGuardTests(ScriptCase):
+    """A script that would get past the stubs is refused before it is copied."""
+
+    def write_source(self, body):
+        source = self.root / 'source'
+        source.mkdir(exist_ok=True)
+        (source / 'edited.sh').write_text('#!/bin/bash\nset -euo pipefail\n' + body + '\n')
+        return source
+
+    def test_a_full_path_call_or_killall_or_launchctl_is_refused(self):
+        cases = {
+            'pkill by path': '/usr/bin/pkill -x NeverType || true',
+            'pgrep by path in a substitution': 'pid="$(/usr/bin/pgrep -x NeverType)"',
+            'open by path after ||': 'true || /usr/bin/open -a NeverType',
+            'quoted path': '"/usr/bin/security" lock-keychain',
+            'after then': 'if true; then /usr/sbin/ioreg -l; fi',
+            'defaults by path': '/usr/bin/defaults read com.nevertype.app',
+            'mktemp by path': 'tmp="$(/usr/bin/mktemp -d)"',
+            'codesign by path': '/usr/bin/codesign --verify x.app',
+            'killall': 'killall NeverType',
+            'launchctl': 'launchctl kickstart gui/501/com.nevertype.app',
+        }
+        for name, line in cases.items():
+            with self.subTest(name=name):
+                source = self.write_source(line)
+                with self.assertRaises(AssertionError) as caught:
+                    self.copy('edited.sh', source=source)
+                self.assertIn(line, str(caught.exception))
+                self.assertFalse((self.repo / 'scripts/edited.sh').exists())
+
+    def test_a_path_as_an_argument_or_in_a_comment_is_copied(self):
+        source = self.write_source(
+            '# pkill -x NeverType would quit the app; killall too\n'
+            'security import id.p12 -k k -T /usr/bin/codesign\n'
+            '/usr/bin/openssl version\n'
+            'pkill -x NeverType || true')
+        self.copy('edited.sh', source=source)
+        self.assertTrue((self.repo / 'scripts/edited.sh').exists())
 
 
 if __name__ == '__main__':

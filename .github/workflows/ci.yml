@@ -95,6 +95,9 @@ jobs:
       - name: Test the install scripts against a local server
         run: python3 scripts/test-install-scripts.py
 
+      - name: Test the install scripts when a run is cut short
+        run: python3 scripts/test-install-audit.py
+
       - name: Bootstrap whisper.cpp and build the app
         run: |
           set -o pipefail

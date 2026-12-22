@@ -78,8 +78,10 @@ on the source checkout it was built from and tells you whether there is a newer
 version. Nothing checks on a timer or at launch. Applying an update opens
 Terminal and runs `scripts/update.sh` there; the app never updates itself from
 the inside. The install and update scripts download source code, the pinned
-`cmake` package and the model file when you run them, each checked against a
-pinned commit or SHA-256.
+`cmake` package and the model file when you run them: the whisper.cpp source is
+checked against a pinned commit, and the `cmake` package and the model against
+a pinned SHA-256. A new version of NeverType itself comes from its own
+repository, without that check.
 
 NeverType stores the last 30 transcriptions, the last dictation's audio, the
 audio of each dictation whose transcription failed (kept until **Transcribe

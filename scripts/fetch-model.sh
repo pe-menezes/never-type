@@ -58,10 +58,15 @@ if has_pinned_bytes "$DEST"; then
   exit 0
 fi
 
-mkdir -p "$DEST_DIR"
 # In the destination folder, so the last step is a rename on the same volume:
 # an interrupted run leaves the old model or the new one, never half of one.
-partial="$(mktemp "$DEST_DIR/.model.XXXXXX")"
+# A folder the person cannot write in, as one left by a run under sudo, used
+# to end on mktemp's own line, with no `error:` and nothing about the model.
+cannot_write="cannot write in $DEST_DIR. Nothing was changed: the model that
+      was installed, if any, is as it was. Make the folder writable for you and
+      run again."
+mkdir -p "$DEST_DIR" 2>/dev/null || fail "$cannot_write"
+partial="$(mktemp "$DEST_DIR/.model.XXXXXX" 2>/dev/null)" || fail "$cannot_write"
 trap 'rm -f "$partial"' EXIT
 
 if [ -f "$SOURCE" ]; then

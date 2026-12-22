@@ -78,7 +78,8 @@ fi
 - Artefato compilado localmente é reusado só contra manifesto de checksums; se
   não confere, reconstrói a partir da fonte verificada.
 - O que não confere é removido, não deixado no disco para a próxima execução
-  encontrar.
+  encontrar. Se não sai (pasta sem escrita), o script para e diz qual arquivo
+  apagar, sem usar o que está lá.
 - **O rigor acompanha o impacto.** Código que entra no binário com Acessibilidade
   merece pelo menos o mesmo cuidado que um script auxiliar.
 

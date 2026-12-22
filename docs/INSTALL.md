@@ -159,9 +159,12 @@ checksum and says how many bytes came. There are two ways out:
    decision. **Ask.** The conversion produces exactly the bytes Hugging Face
    publishes, so the pinned checksum accepts it.
 
-If it is GitHub that is blocked, the `cmake` download fails the same way, and
-the message says to run again or to install a `cmake` yourself and put it on
-the `PATH`.
+The `cmake` download can fail on its own: it is a GitHub release, and a release
+download is sent to another GitHub address than the one you cloned this
+repository from. The message then says to run the same command again or to put
+a `cmake` of your own on the `PATH`. The whisper.cpp source comes from
+`github.com`, like this repository, so a network that let you clone it lets that
+through too.
 
 ## 4. Grant permissions
 

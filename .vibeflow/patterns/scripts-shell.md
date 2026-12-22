@@ -26,8 +26,9 @@ resultado em `CMAKE_BIN` e o motivo da falha em `CMAKE_ERROR`, e quem a carrega
 escreve a mensagem e limpa a pasta que passou). Elas só definem funções que
 devolvem código de saída, e o modo estrito e as funções de saída são de quem as
 carrega. Os
-quatro em Python (`count-swift-warnings.py`, `test-count-swift-warnings.py`,
-`test-model-artifacts.py` e `test-install-scripts.py`) ficam fora deste padrão.
+cinco em Python (`count-swift-warnings.py`, `test-count-swift-warnings.py`,
+`test-model-artifacts.py`, `test-install-scripts.py` e `test-install-audit.py`)
+ficam fora deste padrão.
 
 Desde 22/12/2026 os scripts da instalação rodam sob `/bin/bash` 3.2 e o PATH do
 sistema (`/usr/bin:/bin:/usr/sbin:/sbin`), que é o que um Mac só com as Command
@@ -92,7 +93,7 @@ pgrep -x NeverType >/dev/null && fail "o NeverType não encerrou. ..."
   correção na mensagem.
 - Espera por condição observável, com limite e falha explícita. Nunca `sleep` fixo.
 - Artefato baixado é conferido (checksum ou commit) antes de ser usado; se não
-  conferir, é removido.
+  conferir, é removido, e se não sai, o script para dizendo qual apagar.
 - Diretório de build é recriado do zero: reaproveitar meio-configurado faz o
   cmake falhar de forma obscura.
 - Nada de `osascript` para controlar app: exige autorização de Automação do TCC

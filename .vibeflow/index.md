@@ -107,6 +107,7 @@ patterns:
 | `scripts/bench.sh` | Mede latência e qualidade por modelo |
 | `scripts/install.sh` | O comando único: compila, busca o modelo, encerra o app, troca em `/Applications`, abre e conduz as permissões |
 | `scripts/test-install-scripts.py` | Os scripts de instalação contra um servidor em 127.0.0.1, em cópias com os valores fixados trocados |
+| `scripts/test-install-audit.py` | Os mesmos scripts quando a rodada não segue o caminho simples: interrompida, duas ao mesmo tempo, pasta sem escrita, primeira instalação, caminho com espaço e acento, atualização |
 | `docs/model-choice.md` | Qual modelo foi escolhido, com os números |
 | `docs/pitfalls.md` | O que quebrou, e o custo medido de cada erro |
 
