@@ -105,4 +105,168 @@ struct TranscriptHistoryTests {
         #expect(h.last?.text == "after the corrupt file")
         #expect(TranscriptHistory(url: url).entries.count == 1, "the new save fixed the file")
     }
+
+    /// Until 2026-12, an unreadable history started empty and the first
+    /// dictation wrote over it: whatever could still be rescued from it was gone.
+    @Test("an unreadable history survives the next save, byte for byte")
+    func unreadableBytesSurviveTheNextSave() throws {
+        let url = tempURL()
+        let folder = url.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let original = Data("[{\"text\":\"half a dictation".utf8)
+        try original.write(to: url)
+
+        let h = TranscriptHistory(url: url)
+        h.add("after the unreadable file")
+
+        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        let kept = try names.filter {
+            try Data(contentsOf: folder.appendingPathComponent($0)) == original
+        }
+        #expect(kept.count == 1, "the original bytes have to be somewhere in the folder")
+    }
+
+    // MARK: - Unreadable file
+
+    /// A fixed clock and zone, so the set-aside name is known in advance.
+    private static let stamp = ISO8601DateFormatter().date(from: "2026-12-21T21:13:05Z")!
+    private static let guarded = UnreadableFile(now: { stamp }, timeZone: TimeZone(identifier: "UTC")!)
+    private static let setAsideName = "historico.unreadable-20261221-211305.json"
+
+    private func writeGarbage(_ bytes: String, at url: URL) throws -> Data {
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let data = Data(bytes.utf8)
+        try data.write(to: url)
+        return data
+    }
+
+    @Test("an unreadable history is renamed with the date, and the list starts empty")
+    func unreadableIsSetAsideWithTheDate() throws {
+        let url = tempURL()
+        let folder = url.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let original = try writeGarbage("not json at all", at: url)
+
+        let h = TranscriptHistory(url: url, unreadable: Self.guarded)
+        #expect(h.entries.isEmpty)
+        let aside = folder.appendingPathComponent(Self.setAsideName)
+        #expect(try Data(contentsOf: aside) == original)
+        #expect(!FileManager.default.fileExists(atPath: url.path), "moved, not copied")
+
+        h.add("next dictation")
+        #expect(try Data(contentsOf: aside) == original, "saving afterwards does not touch it")
+        #expect(TranscriptHistory(url: url).last?.text == "next dictation")
+    }
+
+    @Test("a set-aside name already taken gets a suffix and is never overwritten")
+    func takenNameGetsASuffix() throws {
+        let url = tempURL()
+        let folder = url.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let earlier = try writeGarbage("earlier garbage", at: folder.appendingPathComponent(Self.setAsideName))
+        let original = try writeGarbage("later garbage", at: url)
+
+        _ = TranscriptHistory(url: url, unreadable: Self.guarded)
+        #expect(try Data(contentsOf: folder.appendingPathComponent(Self.setAsideName)) == earlier)
+        #expect(try Data(contentsOf: folder.appendingPathComponent(
+            "historico.unreadable-20261221-211305-2.json")) == original)
+    }
+
+    @Test("a missing history is the normal case: no problem, no file")
+    func missingFileIsNormal() throws {
+        let url = tempURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+
+        let h = TranscriptHistory(url: url, unreadable: Self.guarded)
+        #expect(h.entries.isEmpty)
+        #expect(h.loadProblem == nil)
+        #expect(!FileManager.default.fileExists(atPath: url.deletingLastPathComponent().path),
+                "opening does not create anything")
+    }
+
+    @Test("a readable history reports no problem")
+    func readableFileReportsNothing() {
+        let url = tempURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        TranscriptHistory(url: url).add("fine")
+
+        let h = TranscriptHistory(url: url, unreadable: Self.guarded)
+        #expect(h.last?.text == "fine")
+        #expect(h.loadProblem == nil)
+    }
+
+    /// If the rename fails, saving would overwrite the only copy.
+    @Test("when the rename fails, the original stays untouched while the app runs")
+    func failedRenameBlocksSaving() throws {
+        let url = tempURL()
+        let folder = url.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let original = try writeGarbage("not json at all", at: url)
+        let refusing = UnreadableFile(move: { _, _ in throw CocoaError(.fileWriteNoPermission) },
+                                      now: { Self.stamp }, timeZone: TimeZone(identifier: "UTC")!)
+
+        let h = TranscriptHistory(url: url, unreadable: refusing)
+        h.add("lives in memory")
+        h.add("and still works")
+
+        #expect(h.entries.map(\.text) == ["and still works", "lives in memory"])
+        #expect(try Data(contentsOf: url) == original, "nothing was written over it")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["historico.json"])
+        let problem = try #require(h.loadProblem)
+        #expect(problem.contains("historico.json"))
+        #expect(problem.contains("could not be set aside"))
+    }
+
+    @Test("the problem line names the set-aside file and carries none of its contents")
+    func problemLineNamesTheFileOnly() throws {
+        let url = tempURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        _ = try writeGarbage("[{\"text\":\"secret words", at: url)
+
+        let h = TranscriptHistory(url: url, unreadable: Self.guarded)
+        let problem = try #require(h.loadProblem)
+        #expect(problem.contains(Self.setAsideName))
+        #expect(problem.contains("history"))
+        #expect(!problem.contains("secret"))
+        #expect(problem.allSatisfy { $0.isASCII }, "a log line in English")
+        #expect(!problem.contains("\n"), "one line")
+    }
+
+    /// The set-aside file is one more copy of what the person said.
+    @Test("clearing also deletes the set-aside histories, and only those")
+    func clearDeletesSetAsideHistories() throws {
+        let url = tempURL()
+        let folder = url.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        _ = try writeGarbage("old", at: folder.appendingPathComponent(Self.setAsideName))
+        _ = try writeGarbage("older", at: folder.appendingPathComponent("historico.unreadable-20260101-000000-2.json"))
+        let vocab = try writeGarbage("vocab", at: folder.appendingPathComponent("vocabulario.unreadable-20261221-211305.json"))
+        let other = try writeGarbage("wav", at: folder.appendingPathComponent("historico.unreadable-notes.txt"))
+        _ = try writeGarbage("broken", at: url)
+
+        let h = TranscriptHistory(url: url, unreadable: Self.guarded)
+        h.add("said")
+        h.clear()
+
+        let left = try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
+        #expect(left == ["historico.unreadable-notes.txt", "vocabulario.unreadable-20261221-211305.json"])
+        #expect(try Data(contentsOf: folder.appendingPathComponent("vocabulario.unreadable-20261221-211305.json")) == vocab)
+        #expect(try Data(contentsOf: folder.appendingPathComponent("historico.unreadable-notes.txt")) == other)
+    }
+
+    /// With the blocking file deleted by the person, there is nothing left to overwrite.
+    @Test("clearing after a failed rename deletes the original and lets saving resume")
+    func clearAfterFailedRenameResumesSaving() throws {
+        let url = tempURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        _ = try writeGarbage("not json at all", at: url)
+        let refusing = UnreadableFile(move: { _, _ in throw CocoaError(.fileWriteNoPermission) })
+
+        let h = TranscriptHistory(url: url, unreadable: refusing)
+        h.clear()
+        h.add("after clearing")
+        #expect(TranscriptHistory(url: url).last?.text == "after clearing")
+    }
 }
