@@ -76,12 +76,12 @@ public enum TextInjector {
 
     /// `UserDefaults` key, domain `com.nevertype.app`, a number in seconds.
     ///
-    /// A preference and not a menu item: see the README's Known limitations. The
-    /// cost of a wrong number falls on the person in two ways, and neither is
-    /// visible from here. A delay too short restores before the destination app
-    /// has read, and the paste lands with what they had copied before, inside
-    /// their document. A delay too long keeps the dictation sitting on their
-    /// clipboard for that long.
+    /// A preference and not a menu item: see "Settings with no menu item" in
+    /// `docs/reference.md`. The cost of a wrong number falls on the person in
+    /// two ways, and neither is visible from here. A delay too short restores
+    /// before the destination app has read, and the paste lands with what they
+    /// had copied before, inside their document. A delay too long keeps the
+    /// dictation sitting on their clipboard for that long.
     public static let restoreDelayKey = "clipboardRestoreDelay"
 
     /// The ends the stored value is held to.

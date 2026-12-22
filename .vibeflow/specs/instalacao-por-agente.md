@@ -143,6 +143,8 @@ do projeto — sem ela o app abre, mostra ícone e não reage à tecla, sem erro
 nenhum. Uma explicação improvisada que não deixe isso claro produz exatamente a
 instalação silenciosamente quebrada que o documento existe para evitar.
 
+> Superado em 2026-08-30: sem Acessibilidade, a tecla não grava e abre um aviso com o caminho, "Open System Settings" em Privacidade e Segurança › Acessibilidade (`showAccessibilityRequiredAlert` em `main.swift`).
+
 ## Padrões aplicáveis
 
 - **`scripts-shell.md`** — o script novo segue o esqueleto dos outros seis.

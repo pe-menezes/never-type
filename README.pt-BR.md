@@ -103,8 +103,11 @@ documenta as verificações e seus limites.
   recompilar; a qualidade fora do português não foi medida.
 - Gravações mais longas levam mais tempo para transcrever: 404 s de fala mediram
   cerca de 13 s. O indicador flutuante mostra o progresso durante a transcrição.
-- Os modos de microfone Bluetooth podem reduzir a qualidade do áudio. Use o
-  microfone do Mac se as gravações com o fone produzirem resultados ruins.
+- Com um fone Bluetooth como entrada padrão e a tampa aberta, o NeverType
+  grava pelo microfone embutido do Mac sozinho, sem mudar o ajuste do sistema.
+  O fone só é usado como microfone com a tampa fechada, ou num Mac sem
+  microfone embutido, e o modo de microfone Bluetooth reduz a qualidade do
+  áudio.
 - Outro código executando como seu usuário pode usar o certificado local para
   se passar pelo NeverType e herdar suas permissões. Veja a seção de
   [assinatura](docs/reference.md#signing-and-what-it-costs).

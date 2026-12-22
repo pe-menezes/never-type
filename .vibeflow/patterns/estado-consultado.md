@@ -59,16 +59,20 @@ func menuNeedsUpdate(_ menu: NSMenu) {
 está como você deixou:**
 
 ```swift
-// Sources/NeverTypeCore/TextInjector.swift — insert(_:pasteboard:paste:secureInput:)
+// Sources/NeverTypeCore/TextInjector.swift, insert(_:pasteboard:...)
 let stamp = pasteboard.changeCount
+pending[key] = Pending(generation: myGeneration, snapshot: snapshot, changeCount: stamp)
 // ...
-// Alguém escreveu no pasteboard depois de nós. Devolver agora
-// apagaria o que essa pessoa acabou de copiar.
-guard pasteboard.changeCount == stamp else {
+let restore: @MainActor () -> Void = {
+    // Only the current insertion may restore, even after a failed insert.
+    guard pending[key]?.generation == myGeneration else { return }
+    guard pasteboard.changeCount == stamp else {
+        pending[key] = nil
+        return
+    }
+    snapshot.restore(to: pasteboard)
     pending[key] = nil
-    return
 }
-snapshot.restore(to: pasteboard)
 ```
 
 ## Rules
@@ -85,8 +89,11 @@ snapshot.restore(to: pasteboard)
 
 File: `Sources/NeverTypeCore/HotkeyMonitor.swift` — `hasAccessibilityPermission`
 ```swift
-/// A concessão de Acessibilidade. Sem ela os monitores globais não recebem
-/// evento nenhum — e não avisam. O app pareceria quebrado em silêncio.
+/// The Accessibility grant required for synthetic input.
+///
+/// Do not infer it from the global monitor: macOS can still deliver the
+/// modifier event while this is false, then refuse the ⌘V at the end. The
+/// app queries the real permission before every recording attempt.
 public static var hasAccessibilityPermission: Bool {
     AXIsProcessTrusted()
 }
@@ -95,8 +102,17 @@ public static var hasAccessibilityPermission: Bool {
 File: `Sources/NeverTypeCore/TextInjector.swift` — geração por recurso, em `insert`:
 ```swift
 let key = pasteboard.name
-let myGeneration = (pending[key]?.generation ?? 0) + 1
-let snapshot = pending[key]?.snapshot ?? Snapshot.capture(from: pasteboard)
+let myGeneration = UUID()
+
+// Inherit only while our previous write still owns the pasteboard.
+// A copy between insertions becomes the new contents to restore.
+let previous = pending.removeValue(forKey: key)
+let snapshot: Snapshot
+if let previous, previous.changeCount == pasteboard.changeCount {
+    snapshot = previous.snapshot
+} else {
+    snapshot = Snapshot.capture(from: pasteboard)
+}
 ```
 <!-- vibeflow:auto:end -->
 

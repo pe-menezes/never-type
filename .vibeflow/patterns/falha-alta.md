@@ -56,7 +56,11 @@ case .modelInvalid(let u):
 
 ## Rules
 
-- Perda de desempenho por fallback (GPU → CPU) é **erro**, não aviso.
+- Perda de desempenho por fallback (GPU → CPU) é **erro**, não aviso. Exceção
+  escrita: no app, sem Metal o ditado segue na CPU, com o ícone cortado
+  (`ModelState.noMetal` em `StatusIcon.swift`) e "CPU (SLOW)" na linha do
+  modelo no menu, porque devagar é melhor que nada. Na bancada continua sendo
+  erro.
 - Toda mensagem de erro nomeia a ação de saída: o script a rodar, o ajuste a abrir.
 - Erro fora da main thread tem canal até a interface. Log sozinho não conta —
   o app é acessório, sem janela, e o stderr se perde.
