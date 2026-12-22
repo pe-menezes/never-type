@@ -598,6 +598,28 @@ There is no middle ground: either static linking, or no protection. For a proces
 that holds Accessibility (able to read and inject keys across the whole system),
 the protection is worth the work of compiling statically.
 
+### Quitting with the model loaded ended in SIGABRT
+
+Quit from the menu worked on screen, and macOS logged it as `exited due to
+SIGABRT` (2026-12-22). `NSApplication.terminate(_:)` ends in `exit()`, and
+`exit()` runs the C++ static destructors. ggml's Metal backend keeps its
+devices in one, and freeing a device asserts that no Metal resource is left
+(`GGML_ASSERT([rsets->data count] == 0)` in `ggml-metal-device.m`, whisper.cpp
+v1.9.2). The model is still in GPU memory at that point, on purpose.
+
+Measured in a test app with the same `vendor/` libraries and the
+`large-v3-turbo-q5_0` model: the order of a normal quit is
+`applicationWillTerminate`, then `windowWillClose` of each open window, then
+the `exit()` handlers, then the abort, with the model idle and mid
+transcription. Calling `_exit(0)` from `applicationWillTerminate` exits clean,
+and `windowWillClose` never comes, which is where the vocabulary window saves.
+
+The app registers `atexit { _exit(0) }` in `applicationWillTerminate`. The
+handlers run last registered first, and ggml's is queued when the model loads,
+so this one runs ahead of it, after the windows close. Measured: `exited due
+to exit(0)` with the model idle, loading and mid transcription. SIGTERM from
+the install scripts runs none of this and is unaffected.
+
 ---
 
 ## User state

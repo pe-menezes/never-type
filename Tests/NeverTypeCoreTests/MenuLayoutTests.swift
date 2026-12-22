@@ -568,6 +568,43 @@ struct MenuLayoutTests {
                 "44 members of one line each, the transcription's on three:\n\(surroundings)")
     }
 
+    /// Quitting with the model loaded ended in SIGABRT on 2026-12-22: the
+    /// `exit()` that `NSApplication.terminate(_:)` calls runs ggml's Metal
+    /// destructor, which aborts on the model still in GPU memory
+    /// (`docs/pitfalls.md`). The handler that exits first is registered at the
+    /// end of the app's life, so it runs ahead of ggml's.
+    ///
+    /// Held whole, with `_exit(` once in all of `Sources/`. Each of these
+    /// brings the abort back, or the lost vocabulary, with every other test
+    /// green: deleting the method; replacing the registration with a direct
+    /// `_exit(0)`, which skips `windowWillClose` and the vocabulary window's
+    /// save; moving the registration to launch, where it lands before ggml's
+    /// own and runs after it.
+    @Test("quitting registers the clean exit at the end of the app's life, held whole")
+    func terminateWiring() throws {
+        let source = try Self.mainSource()
+        let terminate = try Self.body(of: "func applicationWillTerminate(_ notification: Notification) {", in: source)
+        #expect(Self.codeLines(terminate) == [
+            "atexit { _exit(0) }",
+        ], "the end of the app's life registers the clean exit, and nothing else:\n\(terminate)")
+
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let sources = root.appendingPathComponent("Sources")
+        let files = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+            .compactMap { $0 as? URL }
+            .filter { ["swift", "c", "h", "m"].contains($0.pathExtension) }
+        #expect(files.contains { $0.lastPathComponent == "main.swift" }, "the walk reached main.swift: \(files)")
+        let exits = try files.flatMap { file in
+            try String(contentsOf: file, encoding: .utf8).components(separatedBy: "\n")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.hasPrefix("//") && !$0.hasPrefix("*") && $0.contains("_exit(") }
+                .map { "\(file.lastPathComponent): \($0)" }
+        }
+        #expect(exits == ["main.swift: atexit { _exit(0) }"],
+                "one _exit in the code, the one registered at the end of the app's life: \(exits)")
+    }
+
     /// The model state is recorded in one place, the end of the load held
     /// whole in `launchWiring`. Audit A2 of part 1b: `if loaded {` turned into
     /// `if !loaded {` there slashed every working Mac with the suite green.
