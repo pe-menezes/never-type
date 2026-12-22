@@ -1172,6 +1172,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.terminate(nil)
     }
 
+    /// Ends the process with `exit(0)` once AppKit is done with it.
+    ///
+    /// `terminate(_:)` ends in `exit()`, which runs ggml's Metal destructor,
+    /// and that one aborts while the model is still in GPU memory: every quit
+    /// with the model loaded was logged as SIGABRT (2026-12-22, see
+    /// `docs/pitfalls.md`). `exit()` handlers run last registered first, and
+    /// ggml's is queued when the model loads, so registering at launch would
+    /// put this one behind it; here, at the end of the app's life, it runs
+    /// first. Calling `_exit` directly in this method also exits clean, but
+    /// AppKit sends `windowWillClose` after this method, and the vocabulary
+    /// window saves there.
+    func applicationWillTerminate(_ notification: Notification) {
+        atexit { _exit(0) }
+    }
+
     @objc private func openAccessibilitySettings() {
         let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
         NSWorkspace.shared.open(url)
