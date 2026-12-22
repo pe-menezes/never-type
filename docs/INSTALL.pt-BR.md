@@ -156,7 +156,7 @@ atualização nunca mexe nele.
 Se o modelo não vem, o `install.sh` para **antes** de encerrar o app que está
 rodando e antes de trocar o instalado, e diz que nada foi trocado. A mensagem
 do `fetch-model.sh` logo acima diz o que houve, com o motivo do curl ou o
-tamanho do que veio, e termina na saída que resta.
+tamanho do que veio, e termina no que fazer em seguida.
 
 ### Se a rede bloquear o download
 
@@ -178,7 +178,9 @@ apagado depois que o modelo está no lugar; um que já esteja em
 `~/.cache/whisper/` e confira é usado e fica onde está.
 
 Se o download **começou** e a conexão caiu, a rede não bloqueia o Hugging Face,
-e o script para sem baixar o 1,6 GB: rode o instalador de novo.
+e o script para sem baixar o 1,6 GB: rode o instalador de novo. Se cair de novo
+do mesmo jeito, como faz um proxy com limite de tamanho por arquivo, traga o
+`.bin` de outro Mac, como abaixo.
 
 **A única saída manual**, quando o CDN da OpenAI também está bloqueado: trazer
 o modelo de outro Mac. Copie só o `.bin` para `models/` no repositório, nunca

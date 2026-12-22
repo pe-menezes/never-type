@@ -575,9 +575,12 @@ echo "/dev/disk9 999999999 1 $(cat "$STUB_STATE/df-available") 1% /"''')
     def original_hits(self):
         return [hit for hit in self.server.hits if hit == self.ORIGINAL_ROUTE]
 
-    def assert_failed_cleanly(self, code, out, previous, kept_original=False):
+    def assert_failed_cleanly(self, code, out, previous, kept_original=False, run_again=False):
         """Every failure: the installed model stays, no temporary is left, and
-        the message ends with the way out that is left."""
+        the message ends with the way out that is left. A connection that
+        dropped after the model started is no blocked network, so there the
+        message says to run again first, and only then, if it drops the same
+        way again, as a size limit on a proxy does, brings in the other Mac."""
         self.assertNotEqual(code, 0, out)
         if previous is None:
             self.assertFalse(self.dest.exists(), out)
@@ -589,10 +592,19 @@ echo "/dev/disk9 999999999 1 $(cat "$STUB_STATE/df-available") 1% /"''')
         cache = set(self.leftovers(self.repo / '.cache')) - {'whisper-repo'}
         self.assertEqual(cache, {'large-v3-turbo.pt'} if kept_original else set(), out)
         tail = last_error(out).rstrip()
+        self.assertNotIn('setup-bench', tail)
+        if run_again:
+            self.assertNotIn('The way out that is left', tail)
+            again = tail.find('Run bash scripts/fetch-model.sh again')
+            same_way = tail.find('If it drops the same way again')
+            other_mac = tail.find('another Mac')
+            self.assertTrue(0 <= again < same_way < other_mac, tail)
+            self.assertIn('models/', tail[other_mac:])
+            self.assertTrue(tail.endswith('only the .bin is needed'), tail)
+            return
         self.assertIn('another Mac', tail)
         self.assertIn('models/', tail)
         self.assertTrue(tail.endswith('only the .bin is needed'), tail)
-        self.assertNotIn('setup-bench', tail)
 
     def assert_built_and_clean(self, code, out):
         self.assertEqual(code, 0, out)
@@ -705,7 +717,7 @@ echo "/dev/disk9 999999999 1 $(cat "$STUB_STATE/df-available") 1% /"''')
                         self.server.routes['/model'] = route
                     self.copy_fetch_model(url)
                     code, out = self.run_script('fetch-model.sh')
-                    self.assert_failed_cleanly(code, out, previous)
+                    self.assert_failed_cleanly(code, out, previous, run_again=name == 'cut')
                     self.assertIn(reason, out)
                     if name == 'cut':
                         self.assertIn('does not block Hugging Face', out)
@@ -755,7 +767,7 @@ echo "/dev/disk9 999999999 1 $(cat "$STUB_STATE/df-available") 1% /"''')
         self.dest.write_bytes(b'previous installation')
         self.copy_blocked(self.server.base + '/model')
         code, out = self.run_blocked()
-        self.assert_failed_cleanly(code, out, b'previous installation')
+        self.assert_failed_cleanly(code, out, b'previous installation', run_again=True)
         self.assertEqual(self.original_hits(), [], 'the 1.6 GB original came down')
         self.assertIn('transfer closed', out)
         self.assertIn('does not block Hugging Face', out)
@@ -776,7 +788,25 @@ echo "/dev/disk9 999999999 1 $(cat "$STUB_STATE/df-available") 1% /"''')
             # 2 GB free, where the original and the model take 2.04 GB.
             self.df_available(2 * 1024 * 1024)
 
+        def unwritable_cache(original_on_this_mac):
+            # As one left by a run under sudo. With the original already in
+            # ~/.cache/whisper/ the folder still has to take the two assets.
+            def prepare():
+                cache = self.repo / '.cache'
+                cache.mkdir()
+                cache.chmod(0o555)
+                self.addCleanup(cache.chmod, 0o755)
+                self.assertFalse(os.access(cache, os.W_OK), 'the folder still accepts writing')
+                if original_on_this_mac:
+                    user_cache = self.home / '.cache/whisper/large-v3-turbo.pt'
+                    user_cache.parent.mkdir(parents=True, exist_ok=True)
+                    user_cache.write_bytes(self.original)
+            return prepare
+
         cases = {
+            'a .cache/ this user cannot write': (unwritable_cache(False), None, 'Nothing was downloaded'),
+            'a .cache/ this user cannot write, with the original on this Mac': (
+                unwritable_cache(True), None, 'Nothing was downloaded'),
             'no vendor/': (no_vendor, None, 'bash scripts/install.sh'),
             'a library the manifest does not list': (other_library, None, 'MANIFEST'),
             'a manifest without the library': (no_manifest_line, None, 'MANIFEST'),
@@ -787,7 +817,13 @@ echo "/dev/disk9 999999999 1 $(cat "$STUB_STATE/df-available") 1% /"''')
             for previous in (b'previous installation', None):
                 with self.subTest(name=name, previous=previous is not None):
                     self.prepare_original()
-                    shutil.rmtree(self.repo / '.cache', ignore_errors=True)
+                    cache = self.repo / '.cache'
+                    if cache.exists():
+                        cache.chmod(0o755)
+                    shutil.rmtree(cache, ignore_errors=True)
+                    user_cache = self.home / '.cache/whisper/large-v3-turbo.pt'
+                    if user_cache.exists():
+                        user_cache.unlink()
                     if prepare is not None:
                         prepare()
                     if self.dest.exists():
@@ -800,7 +836,11 @@ echo "/dev/disk9 999999999 1 $(cat "$STUB_STATE/df-available") 1% /"''')
                     code, out = self.run_blocked()
                     self.assert_failed_cleanly(code, out, previous)
                     self.assertEqual(self.original_hits(), [], name)
-                    self.assertIn(words, last_error(out))
+                    tail = last_error(out)
+                    self.assertIn(words, tail)
+                    if name.startswith('a .cache/'):
+                        self.assertIn(str(cache), tail)
+                        self.assertFalse((cache / 'whisper-repo').exists(), 'the assets were fetched')
 
     def test_an_original_already_on_this_mac_is_used_and_left_where_it_is(self):
         self.prepare_original()

@@ -158,7 +158,7 @@ compare checksums, so an update never touches it.
 If the model does not come, `install.sh` stops **before** quitting the running
 app and before replacing the installed one, and says that nothing was replaced.
 The message from `fetch-model.sh` above it says what happened, with curl's
-reason or the size of what came back, and ends with the way out that is left.
+reason or the size of what came back, and ends with what to do next.
 
 ### If the network blocks the download
 
@@ -181,7 +181,8 @@ sits in `~/.cache/whisper/` and checks out is used and left there.
 
 If the download **started** and then the connection dropped, the network does
 not block Hugging Face, and the script stops without the 1.6 GB: run the
-installer again.
+installer again. If it drops the same way again, as a proxy with a size limit
+per file does, bring the `.bin` from another Mac, as below.
 
 **The one way out by hand**, when OpenAI's CDN is blocked too: bring the model
 from another Mac. Copy only the `.bin` into `models/` in the repository, never

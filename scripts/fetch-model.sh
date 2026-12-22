@@ -133,12 +133,16 @@ if [ "$curl_rc" -ne 0 ]; then
   case "$http_code" in
     2*)
       if [ "${downloaded:-0}" -gt 0 ] 2>/dev/null; then
+        # Running again comes first, since most drops do not repeat. A proxy
+        # with a size limit per file cuts at the same point every time, and
+        # for that one the other Mac is the way.
         fail "the model started to come down from Hugging Face and the connection
       dropped: ${curl_error:-curl exited with $curl_rc}, after $downloaded bytes.
-      This network does not block Hugging Face, so nothing else is downloaded:
-      run bash scripts/fetch-model.sh again. The model that was installed, if
-      any, is as it was.
-      $ways_out"
+      This network does not block Hugging Face, so nothing else was downloaded,
+      and the model that was installed, if any, is as it was.
+      Run bash scripts/fetch-model.sh again. If it drops the same way again,
+      bring $MODEL from another Mac into models/
+      and run bash scripts/fetch-model.sh again; only the .bin is needed"
       fi
       ;;
   esac
@@ -185,7 +189,19 @@ fi
 # shellcheck source=model-artifacts.sh
 source "$REPO_ROOT/scripts/model-artifacts.sh"
 
-mkdir -p "$CACHE"
+# .cache/ takes the two assets even when the original comes from
+# ~/.cache/whisper/. In a folder this user cannot write in, as one left by a run
+# under sudo, git and mktemp would each fail on a line of their own, with no
+# `error:`. The probe is a real write.
+cache_probe=""
+if ! mkdir -p "$CACHE" 2>/dev/null \
+    || ! cache_probe="$(mktemp "$CACHE/.probe.XXXXXX" 2>/dev/null)"; then
+  fail "cannot write in $CACHE, where the conversion keeps its files.
+      Nothing was downloaded, and the model that was installed, if any, is as it
+      was. Make the folder writable for you and run again.
+      $ways_out"
+fi
+rm -f "$cache_probe"
 # The original goes into .cache/ and the model into the destination folder,
 # and the two can be on different volumes. The converter itself takes about
 # 630 MB of memory and no disk (measured 2026-12-22).
