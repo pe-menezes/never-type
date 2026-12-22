@@ -4,44 +4,81 @@ import Testing
 @testable import NeverTypeCore
 
 /// The pure rule. No model, so it runs in CI too.
+///
+/// The advantage is the English logit minus the Portuguese one. Below 2 the
+/// answer is Portuguese at any length; at 2 or more it is English only with
+/// 1.5 s of speech or more, and below that nobody can tell, so the current
+/// language stays. A failed step or an advantage that is not a number keeps
+/// the current language too. Measured 2026-12-22 over 329 utterances.
 @Suite("Dictation language, the rule")
 struct DictationLanguageRuleTests {
 
-    @Test("the larger logit wins, from either side")
-    func largerLogitWins() {
-        for current in DictationLanguage.allCases {
-            #expect(DictationLanguage.heard(portugueseLogit: 1, englishLogit: 2, current: current) == .english)
-            #expect(DictationLanguage.heard(portugueseLogit: 2, englishLogit: 1, current: current) == .portuguese)
-        }
-        // Logits are not probabilities: negative values and a suppressed
-        // token at minus infinity are ordinary inputs, not failures.
-        #expect(DictationLanguage.heard(portugueseLogit: -9, englishLogit: -3, current: .portuguese) == .english)
-        #expect(DictationLanguage.heard(portugueseLogit: -.infinity, englishLogit: -40, current: .portuguese) == .english)
+    struct Case: CustomStringConvertible, Sendable {
+        let portuguese: Float?
+        let english: Float?
+        let seconds: Double
+        let current: DictationLanguage
+        let expected: DictationLanguage
+        let why: String
+        var description: String { why }
     }
 
-    @Test("a tie keeps the current language")
-    func tieKeepsCurrent() {
-        for current in DictationLanguage.allCases {
-            #expect(DictationLanguage.heard(portugueseLogit: 3.5, englishLogit: 3.5, current: current) == current)
-        }
-    }
+    static let cases: [Case] = [
+        // Advantage below 2: Portuguese, whatever the length and the current.
+        Case(portuguese: 2, english: 1, seconds: 0.4, current: .english, expected: .portuguese,
+             why: "Portuguese ahead, short, after English"),
+        Case(portuguese: 2, english: 1, seconds: 20, current: .english, expected: .portuguese,
+             why: "Portuguese ahead, long, after English"),
+        Case(portuguese: 1, english: 2.9, seconds: 20, current: .english, expected: .portuguese,
+             why: "English ahead by 1.9, long, after English"),
+        Case(portuguese: 1, english: 2.9, seconds: 0.4, current: .english, expected: .portuguese,
+             why: "English ahead by 1.9, short, after English"),
+        Case(portuguese: 0, english: 1.99, seconds: 30, current: .portuguese, expected: .portuguese,
+             why: "English ahead by just under 2, a whole window, after Portuguese"),
+        Case(portuguese: 3.5, english: 3.5, seconds: 5, current: .english, expected: .portuguese,
+             why: "a tie is an advantage of 0, so Portuguese"),
+        Case(portuguese: -1, english: -9.1, seconds: 0.5, current: .english, expected: .portuguese,
+             why: "\"Nao, obrigado.\" after English: advantage -8.10, short"),
+        Case(portuguese: -40, english: -.infinity, seconds: 0.3, current: .english, expected: .portuguese,
+             why: "English suppressed at minus infinity, short"),
+        // Advantage of 2 or more, with 1.5 s or more: English.
+        Case(portuguese: 0, english: 2, seconds: 1.5, current: .portuguese, expected: .english,
+             why: "both edges exact: advantage 2 and 1.5 s"),
+        Case(portuguese: -9, english: -3, seconds: 4, current: .portuguese, expected: .english,
+             why: "negative logits, advantage 6, 4 s"),
+        Case(portuguese: -.infinity, english: -40, seconds: 30, current: .portuguese, expected: .english,
+             why: "Portuguese suppressed at minus infinity, a whole window"),
+        Case(portuguese: 0, english: 2, seconds: 3, current: .english, expected: .english,
+             why: "advantage 2, 3 s, after English"),
+        // Advantage of 2 or more, under 1.5 s: cannot tell, current stays.
+        Case(portuguese: 0, english: 5.49, seconds: 1.12, current: .portuguese, expected: .portuguese,
+             why: "short Portuguese word leaning English by 5.49 at 1.12 s"),
+        Case(portuguese: 0, english: 2, seconds: 1.49, current: .portuguese, expected: .portuguese,
+             why: "advantage 2, just under 1.5 s, after Portuguese"),
+        Case(portuguese: 0, english: 2, seconds: 1.49, current: .english, expected: .english,
+             why: "advantage 2, just under 1.5 s, after English"),
+        Case(portuguese: 0, english: 9, seconds: 0, current: .english, expected: .english,
+             why: "large advantage, no speech, after English"),
+        // A failed step or an advantage that is not a number: current stays.
+        Case(portuguese: nil, english: 9, seconds: 10, current: .portuguese, expected: .portuguese,
+             why: "failed step, Portuguese logit missing, after Portuguese"),
+        Case(portuguese: 9, english: nil, seconds: 10, current: .english, expected: .english,
+             why: "failed step, English logit missing, after English"),
+        Case(portuguese: nil, english: nil, seconds: 10, current: .english, expected: .english,
+             why: "failed step, both missing, after English"),
+        Case(portuguese: .nan, english: 9, seconds: 10, current: .english, expected: .english,
+             why: "Portuguese NaN, after English"),
+        Case(portuguese: 9, english: .nan, seconds: 10, current: .portuguese, expected: .portuguese,
+             why: "English NaN, after Portuguese"),
+        Case(portuguese: -.infinity, english: -.infinity, seconds: 10, current: .english, expected: .english,
+             why: "both suppressed, the advantage is NaN, after English"),
+    ]
 
-    @Test("a value that is not a number keeps the current language")
-    func notANumberKeepsCurrent() {
-        for current in DictationLanguage.allCases {
-            #expect(DictationLanguage.heard(portugueseLogit: .nan, englishLogit: 9, current: current) == current)
-            #expect(DictationLanguage.heard(portugueseLogit: 9, englishLogit: .nan, current: current) == current)
-        }
-    }
-
-    /// `nil` is the decoder step that failed. The language stays where it was
-    /// instead of the dictation paying a second pass on no evidence.
-    @Test("a failed decoder step keeps the current language")
-    func failedStepKeepsCurrent() {
-        for current in DictationLanguage.allCases {
-            #expect(DictationLanguage.heard(portugueseLogit: nil, englishLogit: 9, current: current) == current)
-            #expect(DictationLanguage.heard(portugueseLogit: 9, englishLogit: nil, current: current) == current)
-        }
+    @Test("the rule, case by case", arguments: cases)
+    func rule(_ c: Case) {
+        #expect(DictationLanguage.heard(portugueseLogit: c.portuguese, englishLogit: c.english,
+                                        speechSeconds: c.seconds, current: c.current) == c.expected,
+                "\(c.why)")
     }
 
     @Test("the raw values are whisper's language codes")

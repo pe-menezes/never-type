@@ -32,6 +32,21 @@ seguinte). Seguir o idioma do Mac (é o mesmo erro sem a pessoa ver o ajuste:
 um Mac em inglês decodificaria o português em `en`, os mesmos 53 de 56).
 `language = "auto"` do whisper.cpp (roda o encoder duas vezes sobre a primeira
 janela, perto de 500 ms a mais em todo ditado, contra 2 a 25 ms da pergunta).
+**Revisão do mesmo dia (conserto 1 da auditoria):** a comparação simples dos
+logits trocava para o inglês com palavra curta em português ("Não." saía
+"No."). A regra virou: vantagem é o logit do inglês menos o do português;
+abaixo de 2, português com qualquer duração; de 2 ou mais com 1,5 s de fala ou
+mais, inglês; de 2 ou mais com menos de 1,5 s, fica o idioma atual; passo que
+falha ou vantagem que não é número também deixa o atual. Os segundos de fala
+são a soma das regiões que o VAD manteve; na segunda janela contam 30 s. A
+regra é assimétrica de propósito: português decodificado em inglês erra 53 de
+56 palavras, e inglês decodificado em português acerta a maior parte, então na
+dúvida o português é o lado seguro, e a volta a ele não espera duração. Em 329
+falas ela deixou em português 189 de 189 falas em português e, com 1,5 s ou
+mais, trocou certo em 42 de 42 para o inglês e em 48 de 48 na volta. 72 de 118
+palavras curtas em português, em cinco vozes do macOS, pendiam para o inglês,
+com vantagem de até 5,49 e nunca mais de 1,12 s de fala. O idioma novo passou
+a ser gravado só depois de a segunda passada voltar.
 
 ### 2026-12-22: Na rede que bloqueia o Hugging Face, o próprio Mac monta o modelo do original da OpenAI
 **Decision:** `fetch-model.sh` ganhou um quarto passo, depois do instalado, de

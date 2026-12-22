@@ -780,6 +780,26 @@ what follows a `false`) and rerun `DictationLanguageTests`, whose long
 dictation reads the progress numbers to see that the abandoned pass stopped at
 its second window.
 
+### One word is not enough to tell the language
+
+The first version of that question took whichever logit was larger, and a
+one-word Portuguese answer moved the app to English: "Não." came out "No.",
+"Tá." came out "That's it.". The audit found it with macOS voices, and the
+measurement behind the fix (2026-12-22, the app's model and parameters) shows
+it is the short audio, not the voice: 72 of 118 short Portuguese words in five
+macOS voices leaned English, by up to 5.49 in logit, and none of them had more
+than 1.12 s of speech. In human speech cut to 1 to 3 s, Portuguese with 1 s or
+more reached at most 0.98 of English advantage, 0.58 with 1.5 s or more, and
+English never fell below 3.21.
+
+So `DictationLanguage.heard` takes the seconds of speech VAD kept, too. English
+needs its logit 2 or more ahead and 1.5 s of speech or more; under 1.5 s the
+previous language stays; below 2 of advantage the answer is Portuguese at any
+length. Over 329 utterances that kept 189 of 189 Portuguese ones in Portuguese
+after Portuguese and, with 1.5 s or more, switched right in 42 of 42 to English
+and 48 of 48 back. The way back does not wait for length: "Não, obrigado."
+after English has an advantage of -8.10 and returns to Portuguese even short.
+
 ---
 
 ## The pattern behind almost all of them

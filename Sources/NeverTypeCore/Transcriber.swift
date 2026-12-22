@@ -296,10 +296,12 @@ public final class Transcriber {
                                useVoiceActivityDetection: true, language: language, asksLanguage: true)
         if first.heard != nil { questionCount += 1 }
         guard let heard = first.heard, heard != language else { return first.text }
-        language = heard
         passCount = 2
         let second = try decode(samples, prompt: prompt, onProgress: onProgress,
                                 useVoiceActivityDetection: true, language: heard, asksLanguage: false)
+        // Only after the second pass came back: a pass that throws leaves the
+        // next dictation in the language this one started in.
+        language = heard
         if second.heard != nil { questionCount += 1 }
         return second.text
     }
@@ -310,16 +312,18 @@ public final class Transcriber {
     /// the two language tokens, which is how whisper.cpp's own detection reads
     /// them (`whisper_lang_auto_detect_with_state`, v1.9.2) minus its encoder
     /// run. A failed step keeps `current`.
-    private static func askLanguage(_ context: OpaquePointer, current: DictationLanguage) -> DictationLanguage {
+    private static func askLanguage(_ context: OpaquePointer, speechSeconds: Double,
+                                    current: DictationLanguage) -> DictationLanguage {
         var start = whisper_token_sot(context)
         guard whisper_decode(context, &start, 1, 0, 4) == 0, let logits = whisper_get_logits(context) else {
-            return DictationLanguage.heard(portugueseLogit: nil, englishLogit: nil, current: current)
+            return DictationLanguage.heard(portugueseLogit: nil, englishLogit: nil, speechSeconds: speechSeconds, current: current)
         }
         func logit(_ language: DictationLanguage) -> Float {
             logits[Int(whisper_token_lang(context, whisper_lang_id(language.rawValue)))]
         }
         return DictationLanguage.heard(portugueseLogit: logit(.portuguese),
                                        englishLogit: logit(.english),
+                                       speechSeconds: speechSeconds,
                                        current: current)
     }
 
@@ -396,7 +400,9 @@ public final class Transcriber {
                 let probe = Unmanaged<LanguageProbe>.fromOpaque(data).takeUnretainedValue()
                 probe.windows += 1
                 guard probe.windows == 2 else { return true }
-                let heard = Transcriber.askLanguage(context, current: probe.current)
+                // The first window behind this one holds 30 s of speech, so
+                // the length never limits the answer here.
+                let heard = Transcriber.askLanguage(context, speechSeconds: 30, current: probe.current)
                 probe.heard = heard
                 return heard == probe.current
             }
@@ -426,8 +432,17 @@ public final class Transcriber {
             //
             // An empty transcript means VAD handed the decoder no samples, so 0
             // is the honest answer. `silenceAfterSpeechReportsZero` pins this.
+            //
+            // The seconds of speech for the language question come from the
+            // same place and under the same guard: the sum of the regions VAD
+            // kept, whose bounds whisper.cpp gives in hundredths of a second.
+            var speechSeconds = 0.0
             if useVoiceActivityDetection, textSegmentCount > 0 {
                 voiceActivitySegmentCount = Int(whisper_full_n_vad_segments(context))
+                for i in 0..<Int32(voiceActivitySegmentCount) {
+                    let hundredths = whisper_full_get_vad_segment_t1(context, i) - whisper_full_get_vad_segment_t0(context, i)
+                    speechSeconds += Double(hundredths) / 100
+                }
             }
             for i in 0..<textSegmentCount {
                 text += String(cString: whisper_full_get_segment_text(context, i))
@@ -437,7 +452,7 @@ public final class Transcriber {
             // the dictation before it. Noise that passes VAD and gives no words
             // has no language to report, and would set the next dictation's.
             if let probe, probe.windows == 1, !text.isEmpty {
-                probe.heard = Transcriber.askLanguage(context, current: language)
+                probe.heard = Transcriber.askLanguage(context, speechSeconds: speechSeconds, current: language)
             }
         }
 
