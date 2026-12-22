@@ -133,6 +133,20 @@ private final class ProgressRelay: Sendable {
     init(_ report: @escaping @Sendable (Int) -> Void) { self.report = report }
 }
 
+/// Carries the language question into whisper's encoder callback.
+///
+/// Not `Sendable`, and it does not need to be: whisper calls the callback on
+/// the thread that called `whisper_full`, inside that call, the same as the
+/// progress callback above. The object is created, read and dropped there.
+private final class LanguageProbe {
+    let current: DictationLanguage
+    /// Windows whisper has started to encode in this pass.
+    var windows = 0
+    /// The answer, once asked. `nil` means the question was not asked.
+    var heard: DictationLanguage?
+    init(current: DictationLanguage) { self.current = current }
+}
+
 /// Transcribes audio locally, with the model loaded once and kept warm.
 ///
 /// Not safe for concurrent use: the whisper.cpp context must be used serially.
@@ -147,6 +161,21 @@ public final class Transcriber {
     /// Internal so the model-backed regression test can verify that filtering
     /// ran. An empty transcript alone would also pass with VAD accidentally off.
     private(set) var voiceActivitySegmentCount = 0
+    /// The language the next dictation is decoded in first: the one the
+    /// previous dictation turned out to be in. Internal for the model-backed
+    /// tests, which have no other way to tell a switch from a lucky decode.
+    private(set) var language: DictationLanguage = .portuguese
+    /// How many times the most recent dictation went through the model: 1
+    /// when it was in `language`, 2 when it switched. Internal for the same
+    /// tests: the redecode is the cost of a switch, and a second pass on a
+    /// dictation that did not switch would double latency with no other trace.
+    private(set) var passCount = 0
+    /// How many times the most recent dictation asked the model for its
+    /// language: 0 for silence, 1 otherwise. A pass that asks after a switch
+    /// could answer the other way and cut its own text short at the second
+    /// window, and with a steady voice it costs a decoder step with no trace
+    /// in the text or in `passCount`.
+    private(set) var questionCount = 0
 
     public init(modelURL: URL = ModelStore.modelURL,
                 voiceActivityModelURL: URL = ModelStore.voiceActivityModelURL) throws {
@@ -232,7 +261,10 @@ public final class Transcriber {
             // VAD would correctly reject silence before Whisper runs. Warm-up
             // needs the opposite: one actual decoder pass so the first real
             // dictation does not pay that cost.
-            _ = try decode(silence, useVoiceActivityDetection: false)
+            //
+            // It does not ask for the language either: there is no speech to
+            // ask about, and the answer would set the first dictation's.
+            _ = try decode(silence, useVoiceActivityDetection: false, language: language, asksLanguage: false)
             return true
         } catch {
             return false
@@ -245,13 +277,58 @@ public final class Transcriber {
     public func transcribe(_ samples: [Float],
                            prompt: String? = nil,
                            onProgress: (@Sendable (Int) -> Void)? = nil) throws -> String {
-        try decode(samples, prompt: prompt, onProgress: onProgress, useVoiceActivityDetection: true)
+        // Portuguese or English, whichever the audio is in.
+        //
+        // The dictation is decoded in the language of the previous one, then
+        // the model is asked which of the two it heard. Only a switch pays a
+        // second pass, and that pass does not ask again: one question per
+        // dictation, so a borderline voice cannot bounce between languages.
+        //
+        // Not `language = "auto"`, which whisper.cpp answers by running the
+        // encoder a second time over the first window: ~500 ms more on every
+        // dictation, measured 2026-12-22. The question here is one decoder
+        // step over what the encoder already holds, 2 to 25 ms on a loaded
+        // machine. With the language fixed at "pt", 6 of 24 native English
+        // utterances came back translated into Portuguese.
+        passCount = 1
+        questionCount = 0
+        let first = try decode(samples, prompt: prompt, onProgress: onProgress,
+                               useVoiceActivityDetection: true, language: language, asksLanguage: true)
+        if first.heard != nil { questionCount += 1 }
+        guard let heard = first.heard, heard != language else { return first.text }
+        language = heard
+        passCount = 2
+        let second = try decode(samples, prompt: prompt, onProgress: onProgress,
+                                useVoiceActivityDetection: true, language: heard, asksLanguage: false)
+        if second.heard != nil { questionCount += 1 }
+        return second.text
+    }
+
+    /// Which of the two languages the audio the encoder last processed is in.
+    ///
+    /// One decoder step from the start-of-transcript token, then the logits of
+    /// the two language tokens, which is how whisper.cpp's own detection reads
+    /// them (`whisper_lang_auto_detect_with_state`, v1.9.2) minus its encoder
+    /// run. A failed step keeps `current`.
+    private static func askLanguage(_ context: OpaquePointer, current: DictationLanguage) -> DictationLanguage {
+        var start = whisper_token_sot(context)
+        guard whisper_decode(context, &start, 1, 0, 4) == 0, let logits = whisper_get_logits(context) else {
+            return DictationLanguage.heard(portugueseLogit: nil, englishLogit: nil, current: current)
+        }
+        func logit(_ language: DictationLanguage) -> Float {
+            logits[Int(whisper_token_lang(context, whisper_lang_id(language.rawValue)))]
+        }
+        return DictationLanguage.heard(portugueseLogit: logit(.portuguese),
+                                       englishLogit: logit(.english),
+                                       current: current)
     }
 
     private func decode(_ samples: [Float],
                         prompt: String? = nil,
                         onProgress: (@Sendable (Int) -> Void)? = nil,
-                        useVoiceActivityDetection: Bool) throws -> String {
+                        useVoiceActivityDetection: Bool,
+                        language: DictationLanguage,
+                        asksLanguage: Bool) throws -> (text: String, heard: DictationLanguage?) {
         var params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY)
         params.print_progress = false
         params.print_realtime = false
@@ -302,6 +379,29 @@ public final class Transcriber {
             }
         }
 
+        // Above one window, the question is asked before the second window is
+        // encoded, while the encoder still holds the first. Asking at the end
+        // instead would pay every window in the wrong language before the
+        // redecode. A switch returns `false`, which breaks whisper's window
+        // loop and makes `whisper_full` return 0 with a partial text; `decode`
+        // hands back the answer and `transcribe` throws that text away by
+        // decoding the whole dictation again. Measured 2026-12-22 on a 46 s
+        // Portuguese dictation: the text came out identical with and without
+        // the question in the middle.
+        let probe = asksLanguage ? LanguageProbe(current: language) : nil
+        if let probe {
+            params.encoder_begin_callback_user_data = Unmanaged.passUnretained(probe).toOpaque()
+            params.encoder_begin_callback = { context, _, data in
+                guard let context, let data else { return true }
+                let probe = Unmanaged<LanguageProbe>.fromOpaque(data).takeUnretainedValue()
+                probe.windows += 1
+                guard probe.windows == 2 else { return true }
+                let heard = Transcriber.askLanguage(context, current: probe.current)
+                probe.heard = heard
+                return heard == probe.current
+            }
+        }
+
         var text = ""
         var failure: Int32 = 0
 
@@ -332,18 +432,23 @@ public final class Transcriber {
             for i in 0..<textSegmentCount {
                 text += String(cString: whisper_full_get_segment_text(context, i))
             }
+            // A single window is asked here, after its text is read. Silence
+            // has no window at all, and the encoder still holds the audio of
+            // the dictation before it. Noise that passes VAD and gives no words
+            // has no language to report, and would set the next dictation's.
+            if let probe, probe.windows == 1, !text.isEmpty {
+                probe.heard = Transcriber.askLanguage(context, current: language)
+            }
         }
 
-        // The language is fixed: the app transcribes Portuguese only.
-        //
-        // `withExtendedLifetime` and not a plain local: the relay is reachable
-        // only through a raw pointer inside `params`, so nothing here tells the
-        // compiler it is still in use, and it may be released before the call
-        // that reads it returns.
-        withExtendedLifetime(relay) {
+        // `withExtendedLifetime` and not a plain local: the relay and the probe
+        // are reachable only through raw pointers inside `params`, so nothing
+        // here tells the compiler they are still in use, and they may be
+        // released before the call that reads them returns.
+        withExtendedLifetime((relay, probe)) {
             voiceActivityModelURL.path.withCString { voiceActivityModelPath in
                 params.vad_model_path = useVoiceActivityDetection ? voiceActivityModelPath : nil
-                "pt".withCString { language in
+                language.rawValue.withCString { language in
                     params.language = language
                     if let prompt, !prompt.isEmpty {
                         prompt.withCString { hint in
@@ -357,6 +462,6 @@ public final class Transcriber {
             }
         }
         guard failure == 0 else { throw TranscriberError.inferenceFailed(failure) }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (text.trimmingCharacters(in: .whitespacesAndNewlines), probe?.heard)
     }
 }

@@ -15,8 +15,9 @@
   <a href="https://github.com/pe-menezes/never-type/actions/workflows/ci.yml"><img src="https://github.com/pe-menezes/never-type/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
 </p>
 
-Segure o **⌘ direito**, fale em português e solte para colar a transcrição no
-cursor. O NeverType fica na barra de menus e transcreve no seu Mac usando
+Segure o **⌘ direito**, fale em português ou em inglês e solte para colar a
+transcrição no cursor. O NeverType percebe qual dos dois você falou; não há
+nada para ajustar. Ele fica na barra de menus e transcreve no seu Mac usando
 Whisper. A única conexão de rede que ele abre é a checagem de atualização que
 você dispara pelo menu.
 
@@ -106,8 +107,12 @@ documenta as verificações e seus limites.
 
 ## Limitações
 
-- O idioma configurado é português. Usar outro idioma exige alterar o código e
-  recompilar; a qualidade fora do português não foi medida.
+- O NeverType transcreve português e inglês e escolhe um dos dois a cada
+  ditado, pelo áudio, sem ajuste. O primeiro ditado depois de trocar de idioma
+  leva perto do dobro do tempo, porque é decodificado de novo no idioma novo.
+  Um ditado que mistura os dois é decodificado num só, e qualquer outro idioma
+  sai como português ou inglês. O inglês foi medido com vozes sintéticas do
+  macOS e uma gravação humana; sotaque real não foi medido.
 - Gravações mais longas levam mais tempo para transcrever: 404 s de fala mediram
   cerca de 13 s. O indicador flutuante mostra o progresso durante a transcrição.
 - Com um fone Bluetooth como entrada padrão e a tampa aberta, o NeverType

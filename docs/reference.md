@@ -659,7 +659,7 @@ user cannot write in it or in its folder (`.vibeflow/decisions.md`,
 | Voice detection | Silero VAD (`ggml-silero-v6.2.0.bin`, 864 KB), shipped inside the app bundle. whisper.cpp cuts the silence out before the model sees the audio, so a quiet tail does not come back as invented words (`Transcriber.swift`) |
 | Global key | `NSEvent` global monitor in listen mode, for the modifier keys and the extra mouse buttons alike, and the event still reaches the application |
 | Insertion | clipboard + synthetic ⌘V, with the focused element checked first |
-| Language | `"pt"`, fixed in `Transcriber.swift`. Another language means editing that line and rebuilding |
+| Language | Portuguese or English, decided by the audio with no setting (`Transcriber.swift`, `DictationLanguage.swift`). Each dictation is decoded in the previous one's language, starting in Portuguese, then one decoder step over what the encoder already holds compares the two language tokens; a switch decodes the dictation again, once. Above 30 s the question is asked before the second window, and a switch abandons the pass there. The first dictation after a switch takes about twice as long; a dictation that mixes both is decoded in one; any other language comes out as one of the two. English was measured with synthetic voices and one recording, not with real accents |
 
 Installing needs the Command Line Tools and nothing else: `cmake`, when there
 is none, comes as Kitware's pinned package, and the model comes ready from

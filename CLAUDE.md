@@ -1,6 +1,7 @@
 # NeverType
 
-Voice dictation with local transcription on macOS, Portuguese only. Holding the
+Voice dictation with local transcription on macOS, in Portuguese or English,
+whichever is spoken. Holding the
 key (Right ⌘ by default; a supported modifier, Fn or an extra mouse button,
 chosen from the menu by pressing it) records, releasing transcribes, two taps
 or a second key lock into hands-free, and the text is inserted wherever the
@@ -142,8 +143,9 @@ already in the log stay as they are). Two exceptions:
 
 Names on disk keep what they were (`historico.json`, `vocabulario.json`,
 `ultima-transcricao.txt`, the `somDasAcoes` key): renaming them would need a
-migration for a gain no user sees. And the app transcribes Portuguese only
-(`"pt"` in `Transcriber.swift`); that is product behavior, not a language rule.
+migration for a gain no user sees. And the app transcribes Portuguese and
+English, picking per dictation from the audio (`DictationLanguage.swift` and
+`Transcriber.swift`); that is product behavior, not a language rule.
 
 ## State
 

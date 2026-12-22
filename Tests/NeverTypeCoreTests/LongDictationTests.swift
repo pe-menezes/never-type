@@ -19,7 +19,7 @@ import Testing
 
 /// The sentences the fixture speaks, one per marker.
 ///
-/// Everyday technical Portuguese, which is what the app transcribes. The
+/// Everyday technical Portuguese, one of the two languages transcribed. The
 /// content does not matter to the assertion: the numbered marker in front of
 /// each one is what gets counted.
 private let markedSentences = [

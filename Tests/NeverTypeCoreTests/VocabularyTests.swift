@@ -45,9 +45,9 @@ struct VocabularyTests {
 
     // MARK: - Replacements
 
-    // The sentences below stay in Portuguese on purpose: the app only transcribes
-    // Portuguese, and these are the real cases (accented word boundary, "PIX"
-    // casing, the "vibe flow" mishearing) that motivated the rules under test.
+    // The sentences below stay in Portuguese on purpose: these are the real
+    // cases (accented word boundary, "PIX" casing, the "vibe flow" mishearing)
+    // that motivated the rules under test.
 
     @Test("the swap happens and respects the case requested in the target")
     func replacesWithRequestedCase() {

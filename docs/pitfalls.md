@@ -753,6 +753,33 @@ possible size, read from the log the app itself writes. The number turned out
 right, and the method did not support the conclusion: it measured no variance,
 exercised no worst case, and the instrument was the very object being measured.
 
+### The wrong language token sometimes transcribes and sometimes translates
+
+With the language fixed at `"pt"`, the first six English utterances tried came
+back with **0 errors in 160 words**, and the conclusion looked safe: the model
+transcribes English even when told the speech is Portuguese. The next ten
+overturned it. Measured 2026-12-22 with the app's model and parameters over 24
+native English utterances, 23 macOS voices and one human recording: 6 came back
+translated into Portuguese, among them the human one, whole. "My email is not
+working, can you reset the password?" became "Meu email não está funcionando,
+você pode resetar o password?". With `"en"`, 0 errors in 324 words. Which way
+it goes depends on the utterance, not on a setting, so a small sample that
+happens to land on the transcribing side proves nothing.
+
+The fix asks the model which language it heard (`Transcriber.swift`), and that
+question leans on two things the pinned whisper.cpp v1.9.2 does and does not
+promise. `whisper_decode` over the context's default state reads the encoder
+output `whisper_full` just left there, and calling it from inside
+`encoder_begin_callback` does not disturb the window loop: on a 46 s Portuguese
+dictation the text came out identical with and without the question at the
+second window. And a callback that returns `false` breaks the loop with
+`whisper_full` returning 0, not an error code, which is why `decode` reads the
+probe's answer instead of the return value. When bumping the version, check
+both in `whisper_full_with_state` (the callback's place in the seek loop and
+what follows a `false`) and rerun `DictationLanguageTests`, whose long
+dictation reads the progress numbers to see that the abandoned pass stopped at
+its second window.
+
 ---
 
 ## The pattern behind almost all of them
