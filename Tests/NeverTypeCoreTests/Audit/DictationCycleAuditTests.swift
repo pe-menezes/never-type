@@ -64,6 +64,7 @@ struct DictationCycleAuditTests {
         func hidePill() {}
         func pillTranscribing() {}
         func pillLatched() {}
+        func pillFailed() {}
         func pillProgress(percent: Int) {}
 
         /// The text says which take it came from, so a cycle that hands the

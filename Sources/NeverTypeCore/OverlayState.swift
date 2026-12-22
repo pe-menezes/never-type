@@ -11,6 +11,7 @@ public enum OverlayState: Equatable, Sendable, CaseIterable {
     case recording
     case latched
     case transcribing
+    case failed
 
     /// What VoiceOver reads off the orb.
     public var accessibilityValue: String {
@@ -19,6 +20,8 @@ public enum OverlayState: Equatable, Sendable, CaseIterable {
         case .recording:     "Listening"
         case .latched:       "Hands-free recording"
         case .transcribing:  "Writing"
+        // The menu bar icon's word for its slash, so the two read the same.
+        case .failed:        "Needs attention"
         }
     }
 }
@@ -50,12 +53,15 @@ public enum PillVisibility {
 
     /// Only the idle pill is ever hidden.
     ///
-    /// Recording, hands-free and transcribing reach the screen whatever the
-    /// preference says. The first version left that to the call order in
-    /// `main.swift`. `AudioRecorder` reports a write error and carries on
-    /// capturing, and the app's error handler answers it with `hide()`: the
-    /// pill went off screen with the microphone still open, and the
-    /// transcription that followed drew on a panel nobody could see.
+    /// Recording, hands-free, transcribing and a failure reach the screen
+    /// whatever the preference says: with the menu bar hidden in full screen,
+    /// the pill is the one place a failure can be seen. The first version
+    /// left that to the call order in `main.swift`. `AudioRecorder` reported
+    /// a write error and carried on capturing, and the app's error handler
+    /// answered it with `hide()`: the pill went off screen with the
+    /// microphone still open, and the transcription that followed drew on a
+    /// panel nobody could see. Since 2026-12-21 the recorder's error leaves
+    /// the pill saying it records (`DictationCycle.recorderFailed`).
     public static func isVisible(state: OverlayState, alwaysVisible: Bool) -> Bool {
         state == .idle ? alwaysVisible : true
     }

@@ -65,7 +65,7 @@ struct TranscriptionSessionTests {
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.hasPrefix("//") && $0.contains("isTranscribing") }
         #expect(reads == [
-            "transcribing: cycle.isTranscribing, model: modelState) {",
+            "transcribing: cycle.isTranscribing, model: modelState,",
             "guard !recorder.isRecording, !cycle.isTranscribing else {",
             "|| self.cycle.isTranscribing",
         ], "the icon rule and the update check ask the cycle: \(reads)")

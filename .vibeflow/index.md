@@ -83,7 +83,8 @@ patterns:
 | Arquivo | Papel |
 |---|---|
 | `Package.swift` | Divisão em 4 alvos e as flags de link estático do whisper |
-| `Sources/NeverType/main.swift` | Delegate, ciclo do ditado, ator do modelo, trava de instância |
+| `Sources/NeverType/main.swift` | Delegate, ator do modelo, trava de instância; responde ao ciclo do ditado pela extensão `DictationSurroundings`, que só repassa |
+| `Sources/NeverTypeCore/DictationCycle.swift` | O ciclo do ditado: gravar, transcrever, entregar e cada falha, sob teste de comportamento com um app falso |
 | `Sources/NeverTypeCore/AudioRecorder.swift` | `Resampler`, `RecordingSink` e o gravador; fila serial dona do estado |
 | `Sources/NeverTypeCore/Transcriber.swift` | `ModelStore` e a ponte com o whisper.cpp; enumeração de backends |
 | `Sources/NeverTypeCore/TextInjector.swift` | Inserção via área de transferência, com retrato e devolução |

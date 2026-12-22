@@ -186,8 +186,31 @@ struct StatusIconTests {
                 #expect(StatusIcon.redraw(permissions: permissions, recording: recording,
                                           transcribing: transcribing, model: model) == nil,
                         "\(permissions) with \(model) drew over a dictation")
+                #expect(StatusIcon.redraw(permissions: permissions, recording: recording,
+                                          transcribing: transcribing, model: model, failing: true) == nil,
+                        "a failure drew over a dictation")
             }
         }
+    }
+
+    /// A failure on show (`DictationCycle.showsFailure`: the one the pill is
+    /// showing, or the two seconds of a refusal from the menu, which slashes
+    /// only the icon) keeps the slash on every redraw at rest:
+    /// the end of the model load, the permission watch and an old two-second
+    /// wait each drew the normal icon over a transcription that had failed
+    /// (audit of never-type-nucleo part 1, with a case run for the wait).
+    @Test("a failure on show keeps the slash at rest, whatever the permissions and the model say")
+    func failureKeepsTheSlashAtRest() {
+        for permissions in [Self.granted, PermissionReading(microphone: .denied, accessibilityGranted: false)] {
+            for model in [ModelState.loading, .ready, .notLoaded, .noMetal] {
+                #expect(StatusIcon.redraw(permissions: permissions, recording: false, transcribing: false,
+                                          model: model, failing: true) == .blocked,
+                        "\(permissions) with \(model) cleared the failure's slash")
+            }
+        }
+        // Without one, the rule is what it was.
+        #expect(StatusIcon.redraw(permissions: Self.granted, recording: false, transcribing: false,
+                                  model: .ready, failing: false) == .idle)
     }
 
     // MARK: - The watch

@@ -228,6 +228,8 @@ teste encosta no teto de 4 arquivos.
 *Evidência:* auditoria de 01/09/2026 (§3 `estado-do-usuario`, L5) ·
 `Sources/NeverType/main.swift:449` e `:575` · `docs/reference.md:20-25`
 
+> Superado em 2026-12-21: os quatro caminhos do menu chamam `DictationCycle.keepOrphanRecording`, que encerra como uma soltura e guarda o texto só no histórico, sem colar (never-type-nucleo parte 2; `.vibeflow/decisions.md`, 2026-12-21).
+
 ---
 
 ## 2. O que muda como o app se sente
@@ -451,6 +453,15 @@ o tamanho passa a ser outro.
 *Evidência:* auditoria de 01/09/2026 (L2, §2.3, canal (c) do D4) ·
 `Sources/NeverType/RecordingOverlay.swift:303-328` e `:497` ·
 `Sources/NeverType/main.swift:536` e `:540` · `docs/reference.md:122-135`
+
+### U6 · O VoiceOver só lê o estado da bolinha com o cursor dele nela · P
+`PillView.announce` troca o valor de acessibilidade, e nada anuncia a troca:
+nenhum `NSAccessibility.post` avisa o VoiceOver. Quem usa VoiceOver só ouve o
+estado se o cursor dele estiver na bolinha. Vale para todos os estados desde
+antes da parte 2 do never-type-nucleo. O que mais pede anúncio é a falha
+("Needs attention"), porque é o estado que pede atenção.
+*Evidência:* auditoria de never-type-nucleo parte 2 (achado 5) ·
+`Sources/NeverType/RecordingOverlay.swift` (`PillView.announce`)
 
 ---
 
@@ -766,6 +777,8 @@ permanente: chave `handsFree` no `UserDefaults`
 `endOrphanRecording` (`main.swift:449`), ramo no layout
 (`Sources/NeverTypeCore/MenuLayout.swift:122`), 4 testes e um parágrafo em
 `docs/reference.md:20-25`.
+
+> Superado em 2026-12-21: `endOrphanRecording` não existe mais; a gravação que o menu encerra vira `keepOrphanRecording` em `DictationCycle.swift` e vai para o histórico, sem colar.
 
 A razão está escrita em `HotkeyMonitor.swift:215` e é razoável. Falta a linha em
 `.vibeflow/decisions.md` dizendo por que um recurso que ninguém pediu entrou,

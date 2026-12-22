@@ -144,3 +144,14 @@ Cada uma dessas separações nasceu de um defeito real, não de gosto:
 - **Janela no alvo executável.** O que fica fora do alcance do teste é a janela
   em si; ver "Janela no alvo executável tem oráculo de texto" em
   `conventions.md`.
+- **O ciclo do ditado mora no núcleo (2026-12-21).** `DictationCycle`, em
+  `Sources/NeverTypeCore/DictationCycle.swift`, decide gravar, transcrever,
+  entregar e cada falha. Ele recebe o app pelo protocolo `DictationSurroundings`:
+  cada membro é uma leitura do sistema ou um ato, sem decisão dentro. O app
+  cumpre o protocolo numa extensão de `main.swift` que só repassa, com cada
+  corpo preso por oráculo de texto (`MenuLayoutTests`, e `MediaPauseTests` para
+  os dois membros de mídia). No teste, um app falso anota cada chamada na ordem
+  em que chega, e o teste compara a lista inteira (`DictationCycleTests.swift`).
+  Os dois segundos de um aviso entram pelo protocolo (`waitBeforeSettling`), como
+  o intervalo de `PermissionWatch`, e o teste segura cada espera, várias ao mesmo
+  tempo, sem relógio.

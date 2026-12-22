@@ -3,6 +3,39 @@
 Registro das decisões de arquitetura, a mais recente primeiro. O backlog guarda
 a lista curta em "Decidido e fechado"; aqui fica o contexto de cada uma.
 
+### 2026-12-21: Mexer no menu guarda a fala, e a bolinha mostra a falha
+**Decision:** Trocar a tecla, trocar a segunda tecla com o gesto dela em curso,
+abrir o painel de captura ou ligar e desligar o mãos-livres no meio de uma
+gravação encerra como uma soltura (`DictationCycle.keepOrphanRecording`): som de
+fim, gravador parado, mídia, transcrição com as amostras e o prompt. O texto
+pronto recebe as trocas e vai só para o histórico, sem colar e sem área de
+transferência; o log diz o motivo ao encerrar e, no fim, que o texto ficou no
+histórico. Esc e tecla comum seguem descartando, e a linha do log passa a dizer
+qual das duas (travado, só Esc cancela). A bolinha ganha o estado
+`OverlayState.failed` ("Needs attention"), que aparece mesmo com "Always Show
+Pill" desligado: fica até o próximo ditado gravar quando a transcrição falhou, o
+gravador não abriu ou não devolveu a gravação; dura 2 s quando o texto não entrou
+ou voltou vazio com 1 s ou mais de áudio (contado em amostras) ou depois de um
+erro do gravador. Enquanto a bolinha mostra a falha, a regra do ícone
+(`StatusIcon.redraw`, com `failing:` lido de `DictationCycle.showsFailure`) mantém
+o corte em qualquer redesenho, e o fim de uma espera de 2 s só devolve ao repouso
+o aviso que a criou.
+**Context:** Decidido pela pessoa que usa o app em 2026-12-21. O menu é aberto
+no meio de um ditado justamente por quem travou sem querer e procura a saída, e
+essa pessoa já tinha falado: o descarte apagava a fala sem outro caminho até ela
+(backlog D6, `estado-do-usuario.md`). Com a barra de menu escondida em tela
+cheia, o ícone cortado não chega a ninguém, e a falha de transcrição sumia em
+silêncio; três redesenhos (uma espera de 2 s antiga, o fim da carga do modelo e
+a vigia de permissões) ainda apagavam o corte de uma transcrição que falhou
+(auditoria da parte 1 de never-type-nucleo). Mudança feita sobre o ciclo que a
+parte 1 levou para `NeverTypeCore`, sob teste de comportamento.
+**Discarded alternatives:** Colar o texto interrompido (o menu tirou o foco de
+onde a pessoa falava, e o ⌘V cairia onde o menu deixou o foco). Som de falha
+(o som marca gesto, e um quinto som no ditado que já toca início, fim, trava e
+descarte não diz o que falhou). Bolinha cortada também na recusa por permissão
+(essa já tem o ícone e o aviso na tela, e a bolinha diria a mesma coisa com
+menos palavras).
+
 ### 2026-11-05: Instalar do zero roda toda semana e em PR só dos scripts de instalação
 **Decision:** O workflow `.github/workflows/install.yml` instala o NeverType do
 zero num runner macOS, na ordem do `docs/INSTALL.md`, sem cache nenhum:
