@@ -753,6 +753,53 @@ possible size, read from the log the app itself writes. The number turned out
 right, and the method did not support the conclusion: it measured no variance,
 exercised no worst case, and the instrument was the very object being measured.
 
+### The wrong language token sometimes transcribes and sometimes translates
+
+With the language fixed at `"pt"`, the first six English utterances tried came
+back with **0 errors in 160 words**, and the conclusion looked safe: the model
+transcribes English even when told the speech is Portuguese. The next ten
+overturned it. Measured 2026-12-22 with the app's model and parameters over 24
+native English utterances, 23 macOS voices and one human recording: 6 came back
+translated into Portuguese, among them the human one, whole. "My email is not
+working, can you reset the password?" became "Meu email não está funcionando,
+você pode resetar o password?". With `"en"`, 0 errors in 324 words. Which way
+it goes depends on the utterance, not on a setting, so a small sample that
+happens to land on the transcribing side proves nothing.
+
+The fix asks the model which language it heard (`Transcriber.swift`), and that
+question leans on two things the pinned whisper.cpp v1.9.2 does and does not
+promise. `whisper_decode` over the context's default state reads the encoder
+output `whisper_full` just left there, and calling it from inside
+`encoder_begin_callback` does not disturb the window loop: on a 46 s Portuguese
+dictation the text came out identical with and without the question at the
+second window. And a callback that returns `false` breaks the loop with
+`whisper_full` returning 0, not an error code, which is why `decode` reads the
+probe's answer instead of the return value. When bumping the version, check
+both in `whisper_full_with_state` (the callback's place in the seek loop and
+what follows a `false`) and rerun `DictationLanguageTests`, whose long
+dictation reads the progress numbers to see that the abandoned pass stopped at
+its second window.
+
+### One word is not enough to tell the language
+
+The first version of that question took whichever logit was larger, and a
+one-word Portuguese answer moved the app to English: "Não." came out "No.",
+"Tá." came out "That's it.". The audit found it with macOS voices, and the
+measurement behind the fix (2026-12-22, the app's model and parameters) shows
+it is the short audio, not the voice: 72 of 118 short Portuguese words in five
+macOS voices leaned English, by up to 5.49 in logit, and none of them had more
+than 1.12 s of speech. In human speech cut to 1 to 3 s, Portuguese with 1 s or
+more reached at most 0.98 of English advantage, 0.58 with 1.5 s or more, and
+English never fell below 3.21.
+
+So `DictationLanguage.heard` takes the seconds of speech VAD kept, too. English
+needs its logit 2 or more ahead and 1.5 s of speech or more; under 1.5 s the
+previous language stays; below 2 of advantage the answer is Portuguese at any
+length. Over 329 utterances that kept 189 of 189 Portuguese ones in Portuguese
+after Portuguese and, with 1.5 s or more, switched right in 42 of 42 to English
+and 48 of 48 back. The way back does not wait for length: "Não, obrigado."
+after English has an advantage of -8.10 and returns to Portuguese even short.
+
 ---
 
 ## The pattern behind almost all of them

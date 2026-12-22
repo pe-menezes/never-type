@@ -15,8 +15,9 @@
   <a href="https://github.com/pe-menezes/never-type/actions/workflows/ci.yml"><img src="https://github.com/pe-menezes/never-type/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
 </p>
 
-Hold **Right ⌘**, speak in Portuguese, and release to paste the transcription
-at the cursor. NeverType runs in the menu bar and transcribes on your Mac using
+Hold **Right ⌘**, speak in Portuguese or English, and release to paste the
+transcription at the cursor. NeverType hears which one you spoke; there is
+nothing to set. It runs in the menu bar and transcribes on your Mac using
 Whisper. The only network connection it ever opens is the update check you
 start from the menu.
 
@@ -106,8 +107,15 @@ documents the checks and their limits.
 
 ## Limitations
 
-- Portuguese is the configured language. Using another language requires a code
-  change and rebuild; recognition quality outside Portuguese has not been measured.
+- NeverType transcribes Portuguese and English and picks one per dictation
+  from the audio, with no setting. The first dictation after you switch
+  language takes about twice as long, because it is decoded again in the new
+  one. A very short dictation, under 1.5 s of speech, follows the language of
+  the one before it when the audio cannot tell, so it never moves NeverType to
+  English. A dictation that mixes both is decoded in one of them, and any other
+  language comes out as Portuguese or English. English was measured with
+  synthetic macOS voices and one human recording; real accents have not been
+  measured.
 - Longer recordings take longer to transcribe: 404 s of speech measured about
   13 s. The floating indicator shows progress during transcription.
 - With a Bluetooth headset as the default input and the lid open, NeverType

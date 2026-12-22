@@ -3,6 +3,51 @@
 Registro das decisões de arquitetura, a mais recente primeiro. O backlog guarda
 a lista curta em "Decidido e fechado"; aqui fica o contexto de cada uma.
 
+### 2026-12-22: O app transcreve português e inglês, e quem decide o idioma é o áudio
+**Decision:** O `Transcriber` guarda o idioma do último ditado, começando em
+português, e decodifica com ele. Depois pergunta ao modelo qual dos dois
+idiomas estava no áudio: um passo só do decoder a partir do token de início
+(`whisper_decode` com `whisper_token_sot`), sem novo encode, e a comparação
+dos logits dos tokens de idioma de `pt` e `en` (`DictationLanguage.heard`).
+Se for o outro, guarda o novo e decodifica de novo, uma vez, sem perguntar
+outra vez. Ditado de uma janela pergunta depois de ler o texto, e só se veio
+texto; ditado de mais janelas pergunta no `encoder_begin_callback` da segunda,
+quando o encoder ainda tem a primeira, e a troca devolve `false`, que corta a
+passada ali e joga fora o texto parcial. Empate, valor que não é número ou
+passo que falha deixam o idioma como está. O aquecimento não pergunta, e o
+menu não muda.
+**Context:** Com o idioma fixo em `pt`, 6 de 24 falas nativas em inglês saíram
+traduzidas para português; em `en`, 0 erro em 324 palavras (vinte e três vozes
+do macOS e uma gravação humana, que saiu inteira em português). A pergunta
+custa de 2 a 25 ms com a máquina carregada. Em dez ditados reais em português,
+de 5 a 46 s, a chance dada ao inglês ficou entre 0,0003 e 0,0013 e nenhum
+trocou; no de 46 s o texto saiu idêntico com e sem a pergunta no meio. Em
+inglês nativo a chance ficou acima de 0,99, e em português curto ("Sim.")
+abaixo de 0,03 (tudo medido em 22/12 com o modelo e os parâmetros do app).
+O preço: o primeiro ditado depois de trocar leva perto do dobro, um ditado que
+mistura as línguas sai num idioma só, e outro idioma sai como um dos dois.
+**Discarded alternatives:** Opção de idioma no menu (português decodificado em
+`en` errou 53 de 56 palavras, então quem esquece de voltar estraga todo ditado
+seguinte). Seguir o idioma do Mac (é o mesmo erro sem a pessoa ver o ajuste:
+um Mac em inglês decodificaria o português em `en`, os mesmos 53 de 56).
+`language = "auto"` do whisper.cpp (roda o encoder duas vezes sobre a primeira
+janela, perto de 500 ms a mais em todo ditado, contra 2 a 25 ms da pergunta).
+**Revisão do mesmo dia (conserto 1 da auditoria):** a comparação simples dos
+logits trocava para o inglês com palavra curta em português ("Não." saía
+"No."). A regra virou: vantagem é o logit do inglês menos o do português;
+abaixo de 2, português com qualquer duração; de 2 ou mais com 1,5 s de fala ou
+mais, inglês; de 2 ou mais com menos de 1,5 s, fica o idioma atual; passo que
+falha ou vantagem que não é número também deixa o atual. Os segundos de fala
+são a soma das regiões que o VAD manteve; na segunda janela contam 30 s. A
+regra é assimétrica de propósito: português decodificado em inglês erra 53 de
+56 palavras, e inglês decodificado em português acerta a maior parte, então na
+dúvida o português é o lado seguro, e a volta a ele não espera duração. Em 329
+falas ela deixou em português 189 de 189 falas em português e, com 1,5 s ou
+mais, trocou certo em 42 de 42 para o inglês e em 48 de 48 na volta. 72 de 118
+palavras curtas em português, em cinco vozes do macOS, pendiam para o inglês,
+com vantagem de até 5,49 e nunca mais de 1,12 s de fala. O idioma novo passou
+a ser gravado só depois de a segunda passada voltar.
+
 ### 2026-12-22: Na rede que bloqueia o Hugging Face, o próprio Mac monta o modelo do original da OpenAI
 **Decision:** `fetch-model.sh` ganhou um quarto passo, depois do instalado, de
 `models/` e do Hugging Face: o original da OpenAI (`large-v3-turbo.pt`,
