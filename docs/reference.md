@@ -587,13 +587,18 @@ verification.
 The scripts do download, which is a separate thing. `fetch-model.sh` curls
 the model from Hugging Face, at an address pinned to a commit and checked
 against a pinned SHA-256, and only when neither the installed model nor the
-copy in `models/` has those bytes. `build-app.sh` clones whisper.cpp at its
+copy in `models/` has those bytes. When Hugging Face does not serve it, it
+curls OpenAI's original checkpoint (1.6 GB, pinned by SHA-256, its address on
+OpenAI's CDN) unless one that checks out is already in `~/.cache/whisper/`, and
+fetches two files of `openai/whisper` at a pinned commit through `git`, 7 MB.
+`build-app.sh` clones whisper.cpp at its
 pinned commit and, when there is no `cmake` on the `PATH`, curls Kitware's
 official `cmake` package, pinned by SHA-256 and kept in `.cache/`; both happen
 only when whisper.cpp has to compile. `update.sh` runs `git fetch` and
 `git pull`. The bench is the one that needs more: `setup-bench.sh` curls three
-checkpoints from OpenAI's CDN and the ggml converter, installs Homebrew packages
-and Python dependencies, and clones Whisper. These network operations run when
+checkpoints from OpenAI's CDN, installs `whisper.cpp` through Homebrew, and
+fetches the same two `openai/whisper` files. No script installs a Python
+package. These network operations run when
 you invoke the scripts. The installed app runs none of them on its own: the
 update check above is the one it runs on a click, and applying hands the rest to
 Terminal.
@@ -656,9 +661,11 @@ user cannot write in it or in its folder (`.vibeflow/decisions.md`,
 | Language | `"pt"`, fixed in `Transcriber.swift`. Another language means editing that line and rebuilding |
 
 Installing needs the Command Line Tools and nothing else: `cmake`, when there
-is none, comes as Kitware's pinned package, and the model comes ready.
-Homebrew and python3 serve only the bench and the conversion from OpenAI's
-original. The installed app runs on macOS's own frameworks plus the
+is none, comes as Kitware's pinned package, and the model comes ready from
+Hugging Face or, on a network that blocks it, is built on the Mac from OpenAI's
+original by `scripts/convert-checkpoint.py`, with the `python3` of the Command
+Line Tools and the ggml that `build-app.sh` compiled. Homebrew serves only the
+bench. The installed app runs on macOS's own frameworks plus the
 whisper.cpp inside its bundle, and what it needs from outside is the model and,
 on the first launch, the two permissions.
 
@@ -668,8 +675,10 @@ on the first launch, the two permissions.
 |---|---|
 | `Sources/NeverTypeCore/` | audio conversion, key, transcription, insertion, vocabulary, history, tones and login item: the testable part |
 | `Sources/NeverType/` | menu bar app: icon, menu, pill, vocabulary window |
-| `scripts/setup-bench.sh` | builds the three bench models from OpenAI's checkpoints (requires Homebrew and python3); also the way to the app's model on a network that blocks Hugging Face |
-| `scripts/fetch-model.sh` | installs the model with the pinned SHA-256: keeps the installed one, promotes the copy in `models/`, or downloads it |
+| `scripts/setup-bench.sh` | builds the three bench models from OpenAI's checkpoints, with `convert-checkpoint.py` and Homebrew's ggml (requires Homebrew) |
+| `scripts/fetch-model.sh` | installs the model with the pinned SHA-256: keeps the installed one, promotes the copy in `models/`, downloads it or, when Hugging Face is out of reach, builds it from OpenAI's original |
+| `scripts/convert-checkpoint.py` | OpenAI's `.pt` checkpoint to the quantized ggml model, with the Python standard library and a `libggml-base` passed in; opens only the pickle names the original uses |
+| `scripts/model-artifacts.sh` | functions only: the pinned `openai/whisper` assets and the bench's `.sha256` receipts |
 | `scripts/record-fixture.sh` | records bench fixtures in 16 kHz mono (requires `ffmpeg`) |
 | `scripts/bench.sh` | measures latency and quality per model |
 | `scripts/build-app.sh` | compiles static whisper, assembles and signs |

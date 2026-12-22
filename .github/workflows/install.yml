@@ -1,6 +1,6 @@
 # Installs NeverType on macOS runners with the commands of docs/INSTALL.md, in
 # the two situations the scripts have to agree on where the app lives
-# (scripts/app-location.sh):
+# (scripts/app-location.sh), and on a network that blocks Hugging Face:
 #
 # - macos-26, a Mac without an administrator: before installing, /Applications
 #   loses the user's write permission (`sudo chmod g-w /Applications`; it is
@@ -17,14 +17,21 @@
 #   (`sudo chown -R root`), as another account of the Mac or a `sudo` install
 #   leaves it, and bash scripts/install.sh has to stop before compiling, naming
 #   root, with the app still running and its version unchanged.
+# - macos-26, a network that blocks Hugging Face, as company networks often do:
+#   huggingface.co points at 127.0.0.1 in /etc/hosts, and a step proves the
+#   model's address no longer answers. The same bash scripts/install.sh has to
+#   build the model on the Mac from OpenAI's original (fetch-model.sh with
+#   scripts/convert-checkpoint.py), and at the end the app is in /Applications,
+#   the installed model has the pinned sha256, verify-install.sh passes and the
+#   app writes its model line.
 #
-# Both start from a Mac that has the Command Line Tools and nothing else, which
-# is enforced, not assumed: every step that runs a script of this project sees
-# only /usr/bin:/bin:/usr/sbin:/sbin on the PATH, and a step fails if brew,
-# cmake, whisper-cli or whisper-quantize answer there. So both cover the model
-# download from Hugging Face (fetch-model.sh) and the cmake download from
-# Kitware (scripts/pinned-cmake.sh), both checked by sha256 against what the
-# scripts pin.
+# All three start from a Mac that has the Command Line Tools and nothing else,
+# which is enforced, not assumed: every step that runs a script of this project
+# sees only /usr/bin:/bin:/usr/sbin:/sbin on the PATH, and a step fails if brew,
+# cmake, whisper-cli or whisper-quantize answer there. So they cover the model
+# download from Hugging Face, or the build from OpenAI's original, and the cmake
+# download from Kitware (scripts/pinned-cmake.sh), all checked by sha256 against
+# what the scripts pin.
 #
 # The installation broke from 2026-09-12 to 2026-09-21 because a Homebrew
 # rename moved a path, nothing in this repository changed, and a contributor
@@ -49,9 +56,8 @@
 #   the system already ships goes unproven too, such as /usr/bin/openssl, used
 #   by scripts/build-app.sh to make the signing certificate.
 # - Metal speed: the GPU here is an Apple Paravirtual device.
-# - The bench (scripts/setup-bench.sh, with Homebrew and Python), a network
-#   that blocks Hugging Face, copying the model from another machine, and
-#   macOS 14.
+# - The bench (scripts/setup-bench.sh, with Homebrew), a network that blocks
+#   OpenAI's CDN as well, copying the model from another machine, and macOS 14.
 # - Most apps this user cannot replace: a /Applications without write with the
 #   app inside, a ~/Applications without write, an app without write in
 #   ~/Applications, and update.sh stopping before its fetch. Two copies at once
@@ -59,14 +65,10 @@
 #   and no runner here starts that way. Neither does an update of an app that
 #   lives in ~/Applications. The root-owned app above stands in for a second
 #   account: no runner has one.
-# - The commit under test installed from scratch into /Applications, the path
-#   of every new person with an administrator: macos-26 installs it into
-#   ~/Applications, and macos-15 installs the previous commit into
-#   /Applications and then updates it.
 #
-# A network failure (Hugging Face, GitHub releases, the GitHub API) also turns
-# this red with nothing broken in the installation, so reread a red run before
-# it becomes a diagnosis.
+# A network failure (Hugging Face, OpenAI's CDN, GitHub releases, the GitHub
+# API) also turns this red with nothing broken in the installation, so reread a
+# red run before it becomes a diagnosis.
 #
 # Why it is a separate workflow from ci.yml: decisions in
 # .vibeflow/decisions.md (2026-11-05 and 2026-12-22).
@@ -82,19 +84,23 @@ on:
     # scheduled failures to the person who last changed the cron.
     - cron: "17 9 * * 4"
   workflow_dispatch:
-  # Only the files a person runs to install or update. Each job downloads the
-  # 547 MB model and the 89 MB cmake package, about 1.3 GB per round, so a Swift
-  # PR stays with ci.yml, which builds and tests it and never opens the app: a
-  # launch or model-load break from Swift shows up here in the next weekly run
-  # that happens. There is no push to main for the same cost per commit.
-  # setup-bench.sh and model-artifacts.sh left this list: installing no longer
-  # runs them.
+  # Only the files a person runs to install or update. Two jobs download the
+  # 547 MB model and the 89 MB cmake package, and the third the 1.6 GB original
+  # instead of the model, about 3 GB per round, so a Swift PR stays with
+  # ci.yml, which builds and tests it and never opens the app: a launch or
+  # model-load break from Swift shows up here in the next weekly run that
+  # happens. There is no push to main for the same cost per commit.
+  # model-artifacts.sh and convert-checkpoint.py are in because fetch-model.sh
+  # runs them when Hugging Face is out of reach; setup-bench.sh is not:
+  # installing never runs it.
   pull_request:
     paths:
       - .github/workflows/install.yml
       - scripts/app-location.sh
       - scripts/build-app.sh
+      - scripts/convert-checkpoint.py
       - scripts/fetch-model.sh
+      - scripts/model-artifacts.sh
       - scripts/install.sh
       - scripts/pinned-cmake.sh
       - scripts/update.sh
@@ -120,11 +126,16 @@ jobs:
           - os: macos-15
             scenario: update
             title: Update from the previous commit
+          - os: macos-26
+            scenario: blocked-network
+            title: Install on a network that blocks Hugging Face
     runs-on: ${{ matrix.os }}
     # With the system PATH and the pinned cmake, build-app.sh took 118 s on
     # macos-15 and 132 s on macos-26, and the model came down in 12 s and 9 s
     # (2026-12-22). The update job builds twice, the second time with vendor/
-    # already in place. The limit leaves room for a slow download.
+    # already in place. The blocked-network job downloads the 1.6 GB original
+    # and converts it, about 25 s on an M-series Mac. The limit leaves room for
+    # a slow download.
     timeout-minutes: 40
     # No cache of any kind, on purpose: a cached model or cmake package is the
     # failure this workflow exists to see.
@@ -177,6 +188,7 @@ jobs:
             "$HOME/Applications/NeverType.app" \
             "$HOME/Library/Application Support/NeverType" \
             "$HOME/Library/Keychains/nevertype-signing.keychain-db" \
+            "$HOME/.cache/whisper" \
             models vendor build .cache; do
             if [ -e "$path" ]; then
               found+=("$path")
@@ -280,6 +292,36 @@ jobs:
             echo "OTHER_PATH=/Applications/NeverType.app"
           } >> "$GITHUB_ENV"
 
+      # Blocked by name, as a company DNS or proxy blocks it: huggingface.co
+      # resolves to this machine, where nothing listens on 443. The proof is
+      # the model's own address, read from fetch-model.sh, refused with
+      # curl's exit 7, and not the edit of the file. The original's CDN stays
+      # reachable, which is the case fetch-model.sh's fourth step is for.
+      - name: Block Hugging Face in /etc/hosts
+        if: matrix.scenario == 'blocked-network'
+        run: |
+          export PATH="$SYSTEM_PATH"
+          printf '127.0.0.1 huggingface.co\n::1 huggingface.co\n' | sudo tee -a /etc/hosts >/dev/null
+          sudo dscacheutil -flushcache
+          sudo killall -HUP mDNSResponder
+          url="$(sed -n 's/^MODEL_URL="\(https:[^"]*\)"$/\1/p' scripts/fetch-model.sh)"
+          if [ -z "$url" ]; then
+            echo "::error::no MODEL_URL in scripts/fetch-model.sh"
+            exit 1
+          fi
+          rc=0
+          curl -sS --max-time 30 -o /dev/null "$url" || rc=$?
+          if [ "$rc" -ne 7 ]; then
+            echo "::error::the model's address answered with curl exit $rc, where a blocked name gives 7"
+            exit 1
+          fi
+          echo "huggingface.co is blocked here: curl exit $rc for $url"
+          {
+            echo "APP_REPO=$GITHUB_WORKSPACE"
+            echo "APP_PATH=/Applications/NeverType.app"
+            echo "OTHER_PATH=$HOME/Applications/NeverType.app"
+          } >> "$GITHUB_ENV"
+
       # A local bare repository plays the remote: its main is the commit under
       # test, and the clone is moved back to the first parent. update.sh then
       # sees a branch that tracks a remote one with something new on it, which
@@ -377,6 +419,34 @@ jobs:
           echo "BEFORE_PID=$before" >> "$GITHUB_ENV"
           rm -f "$HOME/Library/Application Support/NeverType/nevertype.log"
           bash scripts/update.sh
+
+      # The model can only have come from the original here: the pinned
+      # openai/whisper commit in .cache/ is fetched by no other path, and the
+      # downloaded original is gone once the model is in place.
+      - name: Prove the model was built from OpenAI's original, with the pinned sha256
+        if: matrix.scenario == 'blocked-network'
+        run: |
+          cd "$APP_REPO"
+          export PATH="$SYSTEM_PATH"
+          model="$HOME/Library/Application Support/NeverType/models/ggml-large-v3-turbo-q5_0.bin"
+          pinned="$(sed -n 's/^MODEL_SHA256="\([0-9a-f]*\)"$/\1/p' scripts/fetch-model.sh)"
+          got="$(shasum -a 256 "$model" | cut -d' ' -f1)"
+          echo "installed model: $got"
+          if [ -z "$pinned" ] || [ "$got" != "$pinned" ]; then
+            echo "::error::the installed model is not the pinned one: expected $pinned, got $got"
+            exit 1
+          fi
+          commit="$(sed -n 's/^OPENAI_WHISPER_COMMIT="\([0-9a-f]*\)"$/\1/p' scripts/model-artifacts.sh)"
+          assets="$(git -C .cache/whisper-repo rev-parse HEAD 2>/dev/null || true)"
+          if [ -z "$commit" ] || [ "$assets" != "$commit" ]; then
+            echo "::error::the openai/whisper assets in .cache/whisper-repo are at '${assets:-nothing}', not $commit: the model did not come from the conversion"
+            exit 1
+          fi
+          if [ -e .cache/large-v3-turbo.pt ]; then
+            echo "::error::the downloaded original is still in .cache/"
+            exit 1
+          fi
+          echo "built from the original with the assets at $commit, and the original is gone"
 
       # The wait passes no judgment: verify-install.sh is what lists everything
       # wrong at once, a missing process included.
@@ -556,6 +626,8 @@ jobs:
             echo
             if [ "$SCENARIO" = "no-admin" ]; then
               echo "A Mac without an administrator: with /Applications not writable, the one command, bash scripts/install.sh, on a Mac with the Command Line Tools and no Homebrew, cmake or Python setup, built the app with the pinned cmake package, downloaded the pinned model, installed it into ~/Applications and opened it; run again, it kept the app there and opened it again. A red step above says where that stopped."
+            elif [ "$SCENARIO" = "blocked-network" ]; then
+              echo "A network that blocks Hugging Face: with huggingface.co pointed at 127.0.0.1, the one command, bash scripts/install.sh, on a Mac with the Command Line Tools and no Homebrew, cmake or Python setup, built the app with the pinned cmake package, downloaded OpenAI's original, built the model from it on the Mac with the pinned sha256, installed the app into /Applications and opened it. A red step above says where that stopped."
             else
               echo "The Mac of someone who updates: a clone of the previous commit installed into /Applications with the Command Line Tools and no Homebrew, cmake or Python setup, and that clone's scripts/update.sh brought in the commit under test, rebuilt, reinstalled in place and opened the app. Then, with the app made root's, bash scripts/install.sh stopped before compiling, named root as the owner, and left the app running with its version unchanged. A red step above says where that stopped."
             fi
@@ -574,9 +646,8 @@ jobs:
           - Actually dictating: the key, audio capture, speech transcription and pasting at the cursor. The deepest point reached is the app's warm-up inference.
           - xcode-select --install: the runner already has the Command Line Tools, plus git and a full Xcode that only stops being the selected one. Any other tool the system already ships goes unproven too, such as /usr/bin/openssl, used by scripts/build-app.sh to make the signing certificate.
           - Metal speed: the GPU here is an Apple Paravirtual device.
-          - The bench (scripts/setup-bench.sh, with Homebrew and Python), a network that blocks Hugging Face, copying the model from another machine, and macOS 14.
+          - The bench (scripts/setup-bench.sh, with Homebrew), a network that blocks OpenAI's CDN as well, copying the model from another machine, and macOS 14.
           - Most apps this user cannot replace (a /Applications without write with the app inside, a ~/Applications without write, an app without write in ~/Applications, update.sh stopping before its fetch), two copies at once, and an update of an app that lives in ~/Applications: scripts/test-install-scripts.py covers them with temporary folders. The root-owned app of the update job stands in for a second account, which no runner has.
-          - The commit under test installed from scratch into /Applications, the path of every new person with an administrator: macos-26 installs it into ~/Applications, and macos-15 installs the previous commit into /Applications and then updates it.
           EOF
           } >> "$GITHUB_STEP_SUMMARY"
           exit 0

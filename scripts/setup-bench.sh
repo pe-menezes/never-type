@@ -4,15 +4,19 @@
 #
 # Idempotent: running again redoes nothing that is already done.
 #
-# Installing the app does not need this script: scripts/fetch-model.sh downloads
-# the one model the app loads, ready, from Hugging Face. This one is for the
-# bench, which compares three models, and for a network that blocks Hugging
-# Face: on networks that filter by domain it is often on the blocklist, while
-# OpenAI's CDN, which serves the original .pt checkpoints, rarely is. So it gets
-# the .pt from there and converts it. For large-v3-turbo-q5_0 the conversion
-# gives the same bytes Hugging Face publishes (four in four, measured
-# 2026-12-22), so fetch-model.sh accepts it from models/; the other two models
-# come out with bytes of their own and keep their .sha256 receipts.
+# Installing the app does not need this script: scripts/fetch-model.sh gets the
+# one model the app loads, from Hugging Face or, on a network that blocks it,
+# from OpenAI's original. This one is for the bench, which compares three
+# models. It gets OpenAI's .pt checkpoints and converts them with the same
+# scripts/convert-checkpoint.py, here with Homebrew's libggml-base.dylib, which
+# comes with whisper.cpp. The three come out with the bytes whisper.cpp's own
+# converter and whisper-quantize gave (measured 2026-12-22); large-v3-turbo-q5_0 is
+# also the file Hugging Face publishes, so fetch-model.sh accepts it from
+# models/, and the other two keep their .sha256 receipts.
+#
+# Homebrew's ggml is not pinned to a version, and nothing here watches it: it
+# serves only the bench, and the receipts record what it made
+# (.vibeflow/patterns/terceiros-pinados.md).
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -47,14 +51,13 @@ size_mb() { echo "$(( $(stat -f%z "$1") / 1048576 ))"; }
 command -v brew >/dev/null   || fail "Homebrew not found. Install it from https://brew.sh"
 
 info "Checking whisper.cpp"
-if command -v whisper-cli >/dev/null 2>&1 && command -v whisper-quantize >/dev/null 2>&1; then
-  ok "whisper-cli and whisper-quantize already installed"
+if command -v whisper-cli >/dev/null 2>&1; then
+  ok "whisper-cli already installed"
 else
   info "Installing whisper.cpp via Homebrew (brings ggml with Metal in the bottle)"
   brew install whisper.cpp
 fi
-command -v whisper-cli      >/dev/null || fail "whisper-cli did not end up on the PATH."
-command -v whisper-quantize >/dev/null || fail "whisper-quantize did not end up on the PATH."
+command -v whisper-cli >/dev/null || fail "whisper-cli did not end up on the PATH."
 
 # --- smoke test: does the Metal backend load? ---------------------------------
 #
@@ -157,59 +160,29 @@ fi
 
 # --- conversion tooling -------------------------------------------------------
 #
-# Only set up when there is a model to build: it is ~300 MB of torch.
+# Only looked for when there is a model to build. The converter is the
+# project's, with the standard library of python3; the quantization is ggml's,
+# from the libggml-base.dylib that Homebrew installs with whisper.cpp. Until
+# 2026-12-22 this took a virtual environment with about 300 MB of Python
+# packages from PyPI, an export of the system certificates for a TLS-inspecting
+# proxy, a downloaded copy of whisper.cpp's converter and whisper-quantize.
 
 mkdir -p "$BUILD_DIR"
-CA_BUNDLE="$BUILD_DIR/corp-ca.pem"
-VENV="$BUILD_DIR/venv"
 WHISPER_REPO="$BUILD_DIR/whisper-repo"
-CONVERTER="$BUILD_DIR/convert-pt-to-ggml.py"
-
-# A TLS-inspecting proxy injects its own certificate, and that breaks Python
-# (CERTIFICATE_VERIFY_FAILED) while curl passes, because curl uses the macOS
-# keychain. Exporting the system CA is the right fix: Python starts trusting the
-# anchor the machine already has, instead of turning verification off.
-if [ ! -s "$CA_BUNDLE" ]; then
-  info "Exporting the system CA (a TLS-inspecting proxy breaks Python without it)"
-  security find-certificate -a -p /Library/Keychains/System.keychain  >"$CA_BUNDLE" 2>/dev/null || true
-  security find-certificate -a -p /System/Library/Keychains/SystemRootCertificates.keychain >>"$CA_BUNDLE" 2>/dev/null || true
-  [ -s "$CA_BUNDLE" ] || fail "could not export the system CA."
-  ok "$(grep -c 'BEGIN CERTIFICATE' "$CA_BUNDLE") certificates"
-fi
-export SSL_CERT_FILE="$CA_BUNDLE" REQUESTS_CA_BUNDLE="$CA_BUNDLE"
-
-ensure_conversion_python "$VENV" || fail "could not prepare Python dependencies. Check the error above and rerun this script."
-
-# The converter needs the assets from OpenAI's repo (mel filters and tokenizers).
-# Same rigor as the converter right below: the commit is pinned and checked.
-# This repository supplies the assets (mel filters and tokenizers) that feed the
-# model conversion — if they change without notice, the model comes out
-# different in silence.
-OPENAI_WHISPER_COMMIT="5f86d1d86363843179951550570367b37c5d6f78"
-ensure_pinned_assets "$WHISPER_REPO" https://github.com/openai/whisper.git "$OPENAI_WHISPER_COMMIT" \
-  || fail "could not prepare the pinned openai/whisper assets. Check the error above and rerun."
-
-# Pinned to tag v1.9.2, the same whisper-cpp version Homebrew installs, and
-# checked by checksum. Downloading from `master` and executing it would be
-# trusting a moving target: any upstream commit would start running on this
-# machine without review.
-CONVERTER_URL="https://raw.githubusercontent.com/ggml-org/whisper.cpp/v1.9.2/models/convert-pt-to-ggml.py"
-CONVERTER_SHA256="e874333f95c52725c23541b39e71594e01442a2a687c96e2e882493c45b887a2"
-
-if [ ! -s "$CONVERTER" ] || [ "$(shasum -a 256 "$CONVERTER" | cut -d' ' -f1)" != "$CONVERTER_SHA256" ]; then
-  info "Downloading the whisper.cpp converter (v1.9.2)"
-  curl -sSL --fail --max-time 60 -o "$CONVERTER" "$CONVERTER_URL" \
-    || fail "could not download the converter from $CONVERTER_URL"
-  got="$(shasum -a 256 "$CONVERTER" | cut -d' ' -f1)"
-  if [ "$got" != "$CONVERTER_SHA256" ]; then
-    rm -f "$CONVERTER"
-    fail "the converter's checksum does not match.
-      expected: $CONVERTER_SHA256
-      got:      $got
-      The file was removed. Do not execute a downloaded script that does not match."
+GGML_OPT="$(brew --prefix ggml 2>/dev/null || true)"
+GGML_BASE=""
+for candidate in "$GGML_OPT/lib/libggml-base.dylib" "$BREW_PREFIX/lib/libggml-base.dylib"; do
+  if [ -f "$candidate" ]; then
+    GGML_BASE="$candidate"
+    break
   fi
-  ok "converter verified"
-fi
+done
+[ -n "$GGML_BASE" ] || fail "Homebrew's libggml-base.dylib is in none of the places this script knows,
+      under $BREW_PREFIX. Try: brew reinstall ggml whisper.cpp"
+ok "ggml at $GGML_BASE"
+
+ensure_pinned_assets "$WHISPER_REPO" "$OPENAI_WHISPER_URL" "$OPENAI_WHISPER_COMMIT" \
+  || fail "could not prepare the pinned openai/whisper assets. Check the error above and rerun."
 
 # --- building the models ------------------------------------------------------
 
@@ -235,28 +208,21 @@ for entry in "${pending[@]}"; do
     ok "downloaded and verified ($(size_mb "$pt_file") MB)"
   fi
 
-  # Both producers write into temporary locations. A killed conversion must
-  # never become a cached input on the next run.
-  f16_dir="$(mktemp -d "$BUILD_DIR/f16-${ggml_name}.XXXXXX")"
+  # The converter writes into a temporary file. A killed conversion must
+  # never become a model on the next run.
   out_partial="$(mktemp "$MODELS_DIR/.${ggml_name}.XXXXXX")"
-  trap 'rm -f "$SMOKE_LOG" "${out_partial:-}"; rm -rf "${f16_dir:-}"' EXIT
-  info "  converting to ggml f16"
-  "$VENV/bin/python" "$CONVERTER" "$pt_file" "$WHISPER_REPO" "$f16_dir" >/dev/null \
+  trap 'rm -f "$SMOKE_LOG" "${out_partial:-}"' EXIT
+  info "  converting to $quant"
+  python3 "$REPO_ROOT/scripts/convert-checkpoint.py" "$pt_file" "$WHISPER_REPO/whisper/assets" \
+      "$GGML_BASE" "$quant" "$out_partial" \
     || fail "conversion of $pt_name failed."
-  is_valid_ggml "$f16_dir/ggml-model.bin" "$min_mb" \
-    || fail "conversion did not produce a valid ggml."
-
-  info "  quantizing to $quant"
-  whisper-quantize "$f16_dir/ggml-model.bin" "$out_partial" "$quant" >/dev/null \
-    || fail "quantization of $ggml_name failed."
   is_valid_ggml "$out_partial" "$min_mb" \
-    || fail "quantization produced an invalid file."
+    || fail "conversion produced an invalid file."
   # Clear the old receipt before replacement: interruption between the two
   # renames causes a safe rebuild, never approval of unverified bytes.
   rm -f "$out_ggml.sha256"
   mv "$out_partial" "$out_ggml"
   model_write_receipt "$out_ggml" || fail "could not record the model checksum."
-  rm -rf "$f16_dir"
   ok "$ggml_name ready ($(size_mb "$out_ggml") MB)"
 done
 

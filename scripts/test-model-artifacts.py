@@ -69,27 +69,6 @@ class ModelArtifactsTests(unittest.TestCase):
         self.assertNotEqual(self.shell('ensure_pinned_assets "$1" "$2" "$3"', checkout, origin, pin).returncode, 0)
         self.assertEqual((checkout / 'asset').read_text(), 'local edit')
 
-    def test_existing_interpreter_repairs_failed_dependency_install(self):
-        venv = self.root / 'venv'
-        (venv / 'bin').mkdir(parents=True)
-        interpreter = venv / 'bin/python'
-        # Simulate an interpreter whose first pip attempt fails after venv creation.
-        interpreter.write_text('''#!/bin/bash
-root="$(dirname "$0")/.."
-case "$*" in
-  '-m ensurepip --upgrade') exit 0 ;;
-  '-m pip install torch numpy')
-    if [ ! -f "$root/attempted" ]; then touch "$root/attempted"; exit 1; fi
-    touch "$root/ready"; exit 0 ;;
-  *) test -f "$root/ready" ;;
-esac
-''')
-        interpreter.chmod(0o755)
-        self.assertNotEqual(self.shell('ensure_conversion_python "$1"', venv).returncode, 0)
-        result = self.shell('ensure_conversion_python "$1"', venv)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue((venv / 'ready').exists())
-
     def test_fetch_preserves_existing_model_on_failure_then_promotes_verified_copy(self):
         repo = self.root / 'repo'
         (repo / 'scripts').mkdir(parents=True)
@@ -131,6 +110,112 @@ esac
         self.assertEqual(sorted(p.name for p in destination.parent.iterdir()), [name])
         self.assertEqual(sorted(p.name for p in models.iterdir()), [name])
         self.assertEqual(subprocess.run(command, env=self.env, capture_output=True).returncode, 0)
+
+    def test_bench_builds_the_three_models_with_homebrew_ggml_and_no_python_packages(self):
+        """setup-bench.sh with Homebrew, whisper-cli and OpenAI's CDN stood in
+        for: the stand-in ggml of test-convert-checkpoint.py as Homebrew's
+        libggml-base.dylib, a whisper-cli that reports Metal, and a local
+        server with one small checkpoint under the three models' addresses.
+        Only the system folders and the stubs are on the PATH, so neither
+        whisper-quantize nor a Python package can answer."""
+        import functools
+        import http.server
+        import importlib.util
+        import threading
+        spec = importlib.util.spec_from_file_location(
+            'converter_fixtures', str(SCRIPTS / 'test-convert-checkpoint.py'))
+        fixtures = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fixtures)
+        repo = self.root / 'bench'
+        (repo / 'scripts').mkdir(parents=True)
+        for name in ('setup-bench.sh', 'model-artifacts.sh', 'convert-checkpoint.py'):
+            shutil.copy(SCRIPTS / name, repo / 'scripts' / name)
+        checkpoint = fixtures.write_checkpoint(self.root / 'checkpoint.pt').read_bytes()
+        checkpoint_sha = hashlib.sha256(checkpoint).hexdigest()
+        cdn = self.root / 'cdn' / checkpoint_sha
+        cdn.mkdir(parents=True)
+        for name in ('large-v3-turbo', 'medium', 'small'):
+            (cdn / (name + '.pt')).write_bytes(checkpoint)
+        hits = []
+
+        class Handler(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, *args):
+                hits.append(self.path)
+
+        httpd = http.server.ThreadingHTTPServer(
+            ('127.0.0.1', 0), functools.partial(Handler, directory=str(self.root / 'cdn')))
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        origin = self.root / 'openai-whisper'
+        fixtures.write_assets(origin / 'whisper/assets')
+        self.git('init', '-q', origin)
+        self.git('-C', origin, 'add', '.')
+        self.git('-C', origin, 'commit', '-qm', 'assets')
+        commit = self.git('-C', origin, 'rev-parse', 'HEAD')
+
+        bench = repo / 'scripts/setup-bench.sh'
+        text = bench.read_text()
+        swaps = [('https://openaipublic.azureedge.net/main/whisper/models',
+                  'http://127.0.0.1:%d' % httpd.server_address[1], 1)]
+        swaps += [(sha, checkpoint_sha, 1) for sha in re.findall(r':([0-9a-f]{64}):', text)]
+        # The size floors are for real models; the stand-in's are a few KB.
+        swaps += [(':400"', ':0"', 2), (':130"', ':0"', 1)]
+        self.assertEqual(len(swaps), 6)
+        for old, new, count in swaps:
+            self.assertEqual(text.count(old), count, old)
+            text = text.replace(old, new)
+        bench.write_text(text)
+        library = repo / 'scripts/model-artifacts.sh'
+        text = library.read_text()
+        for old, new in (('https://github.com/openai/whisper.git', str(origin)),
+                         ('5f86d1d86363843179951550570367b37c5d6f78', commit)):
+            self.assertEqual(text.count(old), 1, old)
+            text = text.replace(old, new)
+        library.write_text(text)
+
+        brew = self.root / 'homebrew'
+        share = brew / 'opt/whisper.cpp/share/whisper.cpp'
+        share.mkdir(parents=True)
+        for fixture in ('for-tests-ggml-tiny.bin', 'jfk.wav'):
+            (share / fixture).write_bytes(b'fixture')
+        ggml = fixtures.build_library(brew / 'opt/ggml/lib')
+        ggml.rename(brew / 'opt/ggml/lib/libggml-base.dylib')
+        bins = self.root / 'bin'
+        bins.mkdir()
+        stubs = {
+            'brew': '\n'.join([
+                'case "$*" in',
+                '  --prefix) echo "$BREW_ROOT" ;;',
+                '  "--prefix ggml") echo "$BREW_ROOT/opt/ggml" ;;',
+                '  "--prefix whisper.cpp") echo "$BREW_ROOT/opt/whisper.cpp" ;;',
+                '  *) echo "brew $* was not expected" >&2; exit 1 ;;',
+                'esac']),
+            'whisper-cli': 'echo "whisper_backend_init_gpu: using MTL0 backend" >&2',
+        }
+        for name, body in stubs.items():
+            path = bins / name
+            path.write_text('#!/bin/bash\n' + body + '\n')
+            path.chmod(0o755)
+        self.env.update(BREW_ROOT=str(brew), PATH=str(bins) + ':/usr/bin:/bin:/usr/sbin:/sbin',
+                        TMPDIR=str(self.root) + '/')
+        command = ['/bin/bash', str(bench)]
+        result = subprocess.run(command, env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        models = repo / 'models'
+        want = {'ggml-large-v3-turbo-q5_0.bin': 'q5_0', 'ggml-medium-q5_0.bin': 'q5_0',
+                'ggml-small-q5_1.bin': 'q5_1'}
+        self.assertEqual(sorted(p.name for p in models.iterdir()),
+                         sorted(list(want) + [n + '.sha256' for n in want]))
+        for name, kind in want.items():
+            self.assertEqual((models / name).read_bytes(), fixtures.expected_model(kind), name)
+            self.assertEqual(self.shell('model_has_receipt "$1"', models / name).returncode, 0, name)
+        self.assertEqual(sorted(p.name for p in (repo / '.cache').iterdir()), ['whisper-repo'])
+        self.assertEqual(len(hits), 3)
+        result = subprocess.run(command, env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('Bench ready', result.stdout)
+        self.assertEqual(len(hits), 3, 'the second run downloaded again')
 
     def test_recording_accepts_five_minutes_and_rejects_invalid_durations(self):
         repo = self.root / 'recording'

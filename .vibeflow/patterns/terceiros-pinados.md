@@ -22,7 +22,13 @@ linhas de C++ que entram no binário.
 - `scripts/fetch-model.sh`: `MODEL_URL` numa revisão do Hugging Face e
   `MODEL_SHA256`: 547 MB que o processo que detém Acessibilidade carrega
   (desde 22/12/2026)
-- `scripts/setup-bench.sh` — `CONVERTER_SHA256`, `OPENAI_WHISPER_COMMIT`
+- `scripts/fetch-model.sh`: `ORIGINAL_URL` e `ORIGINAL_SHA256`, o original da
+  OpenAI que o Mac converte quando o Hugging Face não atende (desde 22/12/2026)
+- `scripts/model-artifacts.sh`: `OPENAI_WHISPER_URL` e `OPENAI_WHISPER_COMMIT`,
+  os dois arquivos de apoio da conversão, lidos por `fetch-model.sh` e
+  `setup-bench.sh` (desde 22/12/2026; antes o pino morava no `setup-bench.sh`,
+  ao lado do `CONVERTER_SHA256` do conversor oficial, que saiu junto com o
+  download dele)
 
 ## The Pattern
 
@@ -104,6 +110,19 @@ got_commit="$(git -C "$WHISPER_REPO" rev-parse HEAD 2>/dev/null || echo desconhe
 [ "$got_commit" = "$OPENAI_WHISPER_COMMIT" ] || fail "openai/whisper ... não é o commit esperado."
 ```
 <!-- vibeflow:auto:end -->
+
+## Exceção escrita: o whisper.cpp do Homebrew
+
+Desde 22/12/2026 a bancada (`setup-bench.sh`) converte com a
+`libggml-base.dylib` que o Homebrew instala junto com o `whisper.cpp`, e mede
+com o `whisper-cli` dele. Essa ggml entra **sem versão fixada**, e nada a vigia:
+nem a CI, nem um manifesto. A exceção vale porque ela serve só à bancada, nunca
+ao app nem à instalação, e os recibos `.sha256` registram o que ela produziu.
+Com a ggml 0.9.11 o turbo saiu com os bytes do Hugging Face (medido em
+22/12/2026); outra versão pode mudar os bytes da bancada sem aviso, e só a
+comparação com o sha256 fixado do `fetch-model.sh` mostraria.
+Os trechos acima que citam o `CONVERTER_SHA256` do `setup-bench.sh` são
+fotografia de antes disso.
 
 ## Rationale
 

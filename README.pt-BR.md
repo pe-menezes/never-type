@@ -60,10 +60,11 @@ cd never-type
 bash scripts/install.sh  # compila, baixa o modelo, instala e abre o app
 ```
 
-A primeira vez leva alguns minutos. Se a sua rede bloquear o download do modelo,
-ou se você já tiver o arquivo, o
-[guia de instalação](docs/INSTALL.pt-BR.md#se-a-rede-bloquear-o-download)
-explica as duas saídas.
+A primeira vez leva alguns minutos. Se a sua rede bloquear o Hugging Face, o
+instalador monta o modelo no Mac a partir do original da OpenAI, um download de
+1,6 GB; se o CDN da OpenAI também estiver bloqueado, ou se você já tiver o
+arquivo, o [guia de instalação](docs/INSTALL.pt-BR.md#se-a-rede-bloquear-o-download)
+explica como trazê-lo de outro Mac.
 
 Conceda **Microfone** e **Acessibilidade** quando o macOS pedir e dite em um campo
 de texto para verificar a instalação. O [guia de instalação](docs/INSTALL.pt-BR.md)

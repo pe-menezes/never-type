@@ -77,6 +77,7 @@ python3 scripts/test-install-scripts.py   # the install scripts, against 127.0.0
 python3 scripts/test-install-audit.py     # the same, when a run is cut short, two
                                           # runs go at once, a folder cannot be written
                                           # in, or a path has spaces and accents
+python3 scripts/test-convert-checkpoint.py   # the model converter, on a small checkpoint
 bash scripts/bench.sh         # measures latency and quality per model
 ```
 
@@ -96,6 +97,13 @@ them anywhere (the one exception is the argument
 uses `command -p`, `env -i` or a login shell, or calls `killall`, `launchctl` or
 `osascript`.
 
+On a network that blocks Hugging Face, `fetch-model.sh` builds the model on the
+Mac from OpenAI's original (1.6 GB) with `scripts/convert-checkpoint.py`, which
+uses only the Python standard library of the Command Line Tools and the
+`libggml-base.a` that `build-app.sh` compiled into `vendor/`. The result has to
+have the same pinned SHA-256 as Hugging Face's file. No script installs a Python
+package; the bench uses the same converter with Homebrew's ggml.
+
 Where the app lives, `/Applications` or `~/Applications`, is answered in one
 place, `scripts/app-location.sh`, which `install.sh`, `verify-install.sh` and
 `update.sh` all read. An installed app is replaced in its own folder and never
@@ -106,7 +114,8 @@ Outside version control and rebuildable: `models/` (empty for most people: it is
 where a model brought from another Mac goes, checked against the SHA-256 pinned
 in `fetch-model.sh`; with the bench, 1.2 GB of three models, the app loading one
 of 547 MB), `vendor/` (static whisper.cpp), `fixtures/` (recordings),
-`bench-out/`, `.cache/` (the whisper.cpp source and the `cmake` package),
+`bench-out/`, `.cache/` (the whisper.cpp source, the `cmake` package, the
+`openai/whisper` assets and, until the model is in place, OpenAI's original),
 `build/`.
 
 **Never delete** `~/Library/Keychains/nevertype-signing.keychain-db`: deleting

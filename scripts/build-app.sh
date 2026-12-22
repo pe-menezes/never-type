@@ -219,9 +219,10 @@ VAD_MODEL_SHA256="2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb69
 # `v1.9.2` is a lightweight tag, a pointer that the maintainer, or whoever
 # compromises the account, can move without a trace. This becomes ~300 thousand
 # lines of C++ compiled and linked into the binary that holds Accessibility, so
-# it deserves at least the same rigor already applied to the model converter in
-# setup-bench.sh, which is a Python script that runs offline once. The
-# criterion was inverted.
+# it deserves at least the same rigor that was applied to the model converter
+# setup-bench.sh used to download, a Python script that ran offline once. The
+# criterion was inverted. Its libggml-base.a also quantizes the model when
+# fetch-model.sh builds it from OpenAI's original.
 WHISPER_COMMIT="306c88f4d1286aec1bf96e544632897886af5501"
 
 build_whisper_static() {

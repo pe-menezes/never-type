@@ -19,7 +19,11 @@ São onze scripts de shell. Oito são executáveis e seguem o esqueleto sem
 exceção: `scripts/setup-bench.sh`, `bench.sh`, `record-fixture.sh`,
 `build-app.sh`, `fetch-model.sh`, `install.sh`, `verify-install.sh` e
 `update.sh`. Os outros três são bibliotecas carregadas por `source`:
-`model-artifacts.sh`, em `setup-bench.sh`; `pinned-cmake.sh`, em
+`model-artifacts.sh`, em `setup-bench.sh` e, desde 22/12/2026, em
+`fetch-model.sh`, só quando o Hugging Face não atende e depois de conferir
+`vendor/` (as cópias de teste que levam só o `fetch-model.sh` seguem
+funcionando), com o pino do `openai/whisper` que os dois leem;
+`pinned-cmake.sh`, em
 `build-app.sh` (desde 22/12/2026, porque `build-app.sh` mexe no keychain antes
 de chegar no `cmake` e não roda inteiro em teste; a biblioteca devolve o
 resultado em `CMAKE_BIN` e o motivo da falha em `CMAKE_ERROR`, e quem a carrega
@@ -30,9 +34,14 @@ devolve 1 com `APP_ERROR` quando o app instalado não pode ser trocado por este
 usuário; decidir não toca o disco, e quem cria `~/Applications` é o
 `install.sh`). Elas só definem funções que devolvem código de saída, e o modo
 estrito e as funções de saída são de quem as carrega. Os
-cinco em Python (`count-swift-warnings.py`, `test-count-swift-warnings.py`,
+sete em Python (`count-swift-warnings.py`, `convert-checkpoint.py`,
+`test-count-swift-warnings.py`, `test-convert-checkpoint.py`,
 `test-model-artifacts.py`, `test-install-scripts.py` e `test-install-audit.py`)
 ficam fora deste padrão.
+O `convert-checkpoint.py` roda no `/usr/bin/python3` 3.9 das Command Line
+Tools, só com a biblioteca padrão: nenhum script do projeto instala pacote de
+Python, e toda suposição sobre o arquivo é erro com mensagem, nunca `assert`,
+que o `python3 -O` apaga.
 
 Desde 22/12/2026 os scripts da instalação rodam sob `/bin/bash` 3.2 e o PATH do
 sistema (`/usr/bin:/bin:/usr/sbin:/sbin`), que é o que um Mac só com as Command
