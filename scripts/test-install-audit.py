@@ -605,6 +605,39 @@ class InstallCutBetweenTheRenamesTests(AuditCase):
         self.cut_between_the_renames(self.user_apps)
 
 
+class InstalledAppIsTheBuildTests(AuditCase):
+    """After a swap that goes the plain way, the app in place is the build,
+    path for path and byte for byte, with nothing of the previous app inside
+    it: the cleanup that runs after every swap puts the previous app back only
+    when nothing is in place. Twice in a row, as two updates would."""
+
+    def setUp(self):
+        super().setUp()
+        self.copy_with_applications('install.sh')
+        self.stub_build_app()
+        self.copy_fetch_model(base.refused_url())
+        base.sparse_model(self.dest)
+
+    def swap_twice(self, folder):
+        self.bundle(folder)
+        built = self.repo / 'build/NeverType.app'
+        for run in ('first', 'second'):
+            with self.subTest(run=run):
+                (self.state / 'running').write_text('')
+                code, out = self.run_script('install.sh')
+                self.assertEqual(code, 0, out)
+                self.assertEqual(base.snapshot(folder / 'NeverType.app'), base.snapshot(built),
+                                 'the installed app is not the build:\n' + out)
+                self.assertEqual(self.leftovers(folder), ['NeverType.app'], out)
+
+    def test_the_app_in_applications_is_the_build_after_each_swap(self):
+        self.swap_twice(self.apps)
+
+    def test_the_app_in_home_applications_is_the_build_after_each_swap(self):
+        self.read_only(self.apps)
+        self.swap_twice(self.user_apps)
+
+
 class UpdateAuditTests(AuditCase):
     """scripts/update.sh, running install.sh and verify-install.sh after its pull."""
 
