@@ -166,7 +166,7 @@ public enum InputRouting {
         return AudioObjectGetPropertyDataSize(id, &address, 0, nil, &size) == noErr && size > 0
     }
 
-    private static func readUInt32(_ selector: AudioObjectPropertySelector, on id: AudioObjectID) -> UInt32? {
+    static func readUInt32(_ selector: AudioObjectPropertySelector, on id: AudioObjectID) -> UInt32? {
         var address = property(selector)
         var value: UInt32 = 0
         let expectedSize = UInt32(MemoryLayout<UInt32>.size)
@@ -176,7 +176,7 @@ public enum InputRouting {
         return value
     }
 
-    private static func property(_ selector: AudioObjectPropertySelector,
+    static func property(_ selector: AudioObjectPropertySelector,
                                  scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal)
         -> AudioObjectPropertyAddress {
         AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)

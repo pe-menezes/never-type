@@ -94,6 +94,8 @@ struct TranscribeAgainPart3bAuditTests {
         func presentMicrophoneWaitingAlert() {}
         func presentMicrophoneAlert() {}
         func presentModelAlert() {}
+        func appsUsingTheMicrophone() async -> [String] { [] }
+        func presentMicrophoneStuckAlert(apps: [String]) {}
         func startRecording() throws {
             activity += 1
             if let startError { throw startError }

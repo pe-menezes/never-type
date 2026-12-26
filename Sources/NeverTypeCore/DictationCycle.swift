@@ -53,6 +53,9 @@ public protocol DictationSurroundings: AnyObject {
     func presentMicrophoneWaitingAlert()
     func presentMicrophoneAlert()
     func presentModelAlert()
+    /// The other apps with the microphone open (`MicrophoneUsers.others`).
+    func appsUsingTheMicrophone() async -> [String]
+    func presentMicrophoneStuckAlert(apps: [String])
 
     // The recorder and the media.
     func startRecording() throws
@@ -332,6 +335,7 @@ public final class DictationCycle {
                 retryOwnsDisplay = false
                 failUntilTheNextRecording()
                 surroundings.writeLog("failed to start recording: \(error)")
+                if case AudioError.microphoneNotAnswering = error { explainStuckMicrophone() }
                 return false
             }
         case .released:
@@ -647,6 +651,16 @@ public final class DictationCycle {
         } else {
             surroundings.hidePill()
             surroundings.settleIconAtRest()
+        }
+    }
+
+    /// The slash says that it failed and nothing of the way out, which is in
+    /// another app: a stuck microphone is only freed when everybody lets go.
+    private func explainStuckMicrophone() {
+        Task { @MainActor [weak self] in
+            guard let apps = await self?.surroundings.appsUsingTheMicrophone() else { return }
+            self?.surroundings.writeLog("microphone open in: \(apps.isEmpty ? "no other app" : apps.joined(separator: ", "))")
+            self?.surroundings.presentMicrophoneStuckAlert(apps: apps)
         }
     }
 

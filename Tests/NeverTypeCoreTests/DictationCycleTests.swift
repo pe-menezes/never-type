@@ -49,6 +49,8 @@ struct DictationCycleTests {
         case microphoneWaitingAlert
         case microphoneAlert
         case modelAlert
+        case microphoneUsers
+        case microphoneStuckAlert([String])
         case startRecording
         case stopRecording
         case cancelRecording
@@ -94,6 +96,7 @@ struct DictationCycleTests {
         var prompt: String? = "NeverType, whisper"
         var label = "Right ⌘"
         var startError: Error?
+        var microphoneUsers: [String] = []
         var stopEnd: RecordingEnd? = RecordingEnd(file: .complete, errored: false, samples: 24_000)
         /// What `keepRecording` answers, by place: nothing to say for
         /// `last.wav` when it goes well, the name for `pending/`.
@@ -164,6 +167,11 @@ struct DictationCycleTests {
         func presentMicrophoneWaitingAlert() { calls.append(.microphoneWaitingAlert) }
         func presentMicrophoneAlert() { calls.append(.microphoneAlert) }
         func presentModelAlert() { calls.append(.modelAlert) }
+        func appsUsingTheMicrophone() async -> [String] {
+            calls.append(.microphoneUsers)
+            return microphoneUsers
+        }
+        func presentMicrophoneStuckAlert(apps: [String]) { calls.append(.microphoneStuckAlert(apps)) }
 
         func startRecording() throws {
             calls.append(.startRecording)
@@ -568,6 +576,29 @@ struct DictationCycleTests {
             .draw(.blocked), .pillFailed,
             .log("failed to start recording: the input device is gone"),
             .returned(false),
+        ], "\(app.calls)")
+        #expect(cycle.showsFailure, "the failure stays until a dictation records")
+    }
+
+    /// 2026-12-26: the slash alone sent the person to quit and reopen the app,
+    /// with the microphone held by another one. The other errors of a recorder
+    /// that does not open have no app to name (`recorderDoesNotOpen`).
+    @Test("a microphone that does not answer: the same failure, and then the alert that names who holds it",
+          arguments: [([String](), "no other app"), (["Zoom", "FaceTime"], "Zoom, FaceTime")])
+    @MainActor
+    func stuckMicrophoneIsExplained(apps: [String], logged: String) async {
+        let (cycle, app) = make()
+        app.startError = AudioError.microphoneNotAnswering
+        app.microphoneUsers = apps
+        #expect(!send(.pressed, to: cycle, app))
+        await turns { app.calls.contains(.microphoneStuckAlert(apps)) }
+        await drain()
+        #expect(app.calls == readsBeforeDeciding(.authorized, true) + [
+            .startRecording,
+            .draw(.blocked), .pillFailed,
+            .log("failed to start recording: the microphone is not answering. Stop any other app that is using it, then try again"),
+            .returned(false),
+            .microphoneUsers, .log("microphone open in: \(logged)"), .microphoneStuckAlert(apps),
         ], "\(app.calls)")
         #expect(cycle.showsFailure, "the failure stays until a dictation records")
     }
