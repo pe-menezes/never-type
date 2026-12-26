@@ -50,6 +50,8 @@ struct DictationCycleAuditTests {
         func presentMicrophoneWaitingAlert() {}
         func presentMicrophoneAlert() {}
         func presentModelAlert() {}
+        func appsUsingTheMicrophone() async -> [String] { [] }
+        func presentMicrophoneStuckAlert(apps: [String]) {}
         func startRecording() throws { recording = true }
         func stopRecording() -> RecordingEnd? {
             recording = false

@@ -915,6 +915,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ = alert.runModal()
     }
 
+    /// The microphone did not answer in time (`MicrophoneStart`), and the way
+    /// out is in the app that holds it. Before 2026-12-26 the key froze
+    /// NeverType for 10 s and left only a slash, so the person quit and
+    /// reopened it, which changes nothing. One button: there is no page to
+    /// open.
+    private func showMicrophoneStuckAlert(apps: [String]) {
+        guard permissionAlertGate.begin() else { return }
+        defer { permissionAlertGate.end() }
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "The microphone is not answering"
+        alert.informativeText = MicrophoneUsers.stuckText(apps: apps)
+        alert.addButton(withTitle: "OK")
+        _ = alert.runModal()
+    }
+
     // MARK: - Menu
 
     /// Rebuilt from scratch on every opening, from the state of that moment.
@@ -1484,6 +1501,14 @@ extension AppDelegate: DictationSurroundings {
 
     func presentModelAlert() {
         showModelMissingAlert()
+    }
+
+    func appsUsingTheMicrophone() async -> [String] {
+        await MicrophoneUsers.others()
+    }
+
+    func presentMicrophoneStuckAlert(apps: [String]) {
+        showMicrophoneStuckAlert(apps: apps)
     }
 
     func startRecording() throws {

@@ -1,4 +1,5 @@
 import AVFoundation
+import os
 import Testing
 @testable import NeverTypeCore
 
@@ -563,6 +564,60 @@ struct RecordingSinkTests {
         #expect(recorder.isRecording)
         #expect(recorder.stop() == RecordingEnd(file: .complete, errored: false, samples: 0))
         #expect(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    /// On 2026-12-26 the built-in microphone woke up from sleep stuck, with
+    /// another app holding it. macOS takes 10 s to say so, `engine.start()`
+    /// ran on the main thread with no deadline, and seven presses froze the
+    /// app for 71 s out of 97. This one is stuck the same way: silent for
+    /// 10 s, then the error macOS gave, `kAudioHardwareNotRunningError`.
+    @Test("a microphone that does not answer is given up long before macOS gives up on it")
+    func stuckMicrophoneDoesNotFreezeTheApp() throws {
+        let url = tempURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let recorder = AudioRecorder(destination: url)
+        let testOver = DispatchSemaphore(value: 0)
+        defer { testOver.signal() }
+
+        let format = try hardware()
+        let waited = ContinuousClock().measure {
+            #expect(throws: (any Error).self) {
+                try recorder.open(inputFormat: format, startMicrophone: {
+                    _ = testOver.wait(timeout: .now() + 10)
+                    throw NSError(domain: "com.apple.coreaudio.avfaudio", code: 1_937_010_544)
+                })
+            }
+        }
+        #expect(waited < .seconds(5), "the caller is the main thread: it was held for \(waited)")
+        #expect(!recorder.isRecording)
+        #expect(!FileManager.default.fileExists(atPath: url.path), "no recording.wav is left")
+    }
+
+    /// The presses made while the app waited used to reach the microphone one
+    /// by one as soon as the wait ended, and each one started it again.
+    @Test("while a stuck microphone has not answered, a press touches neither CoreAudio nor the files")
+    func pressDuringAStuckMicrophone() throws {
+        let url = tempURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let rooms = OSAllocatedUnfairLock(initialState: 0)
+        let recorder = AudioRecorder(destination: url, makeRoom: {
+            rooms.withLock { $0 += 1 }
+            return (true, nil)
+        }, microphone: MicrophoneStart(deadline: .milliseconds(50)))
+        let testOver = DispatchSemaphore(value: 0)
+        defer { testOver.signal() }
+
+        #expect(throws: AudioError.self) {
+            try recorder.open(inputFormat: try hardware(), startMicrophone: {
+                _ = testOver.wait(timeout: .now() + 20)
+            })
+        }
+        #expect(rooms.withLock { $0 } == 1)
+
+        #expect(throws: AudioError.self) { try recorder.start() }
+        #expect(rooms.withLock { $0 } == 1, "the press got as far as the recording file")
+        #expect(!recorder.isRecording)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
     }
 
     /// The recorder forwards to the sink through the I/O queue. The refusal

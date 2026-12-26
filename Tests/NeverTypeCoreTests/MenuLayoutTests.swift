@@ -299,6 +299,20 @@ struct MenuLayoutTests {
                              shown: ["_ = alert.runModal()"])
     }
 
+    /// The microphone that does not answer (2026-12-26). When it comes is the
+    /// cycle's (`stuckMicrophoneIsExplained`), and what it says is
+    /// `MicrophoneUsersTests`; here, that it is one more behind the shared
+    /// gate, with one button.
+    @Test("a microphone that does not answer reaches its alert, which names the apps that hold it")
+    func stuckMicrophoneWiring() throws {
+        let source = try Self.mainSource()
+        try Self.expectAlert("private func showMicrophoneStuckAlert(apps: [String]) {", in: source,
+                             title: "\"The microphone is not answering\"",
+                             text: "MicrophoneUsers.stuckText(apps: apps)",
+                             buttons: ["\"OK\""],
+                             shown: ["_ = alert.runModal()"])
+    }
+
     /// A second copy launched together with the first used to read both files
     /// before the lock sent it away. Both read a file that could not be read,
     /// one set it aside, the other's rename failed, and that copy saved
@@ -536,6 +550,8 @@ struct MenuLayoutTests {
             "func presentMicrophoneWaitingAlert() {",
             "func presentMicrophoneAlert() {",
             "func presentModelAlert() {",
+            "func appsUsingTheMicrophone() async -> [String] {",
+            "func presentMicrophoneStuckAlert(apps: [String]) {",
             "func startRecording() throws {",
             "func stopRecording() -> RecordingEnd? {",
             "func cancelRecording() {",
@@ -564,8 +580,8 @@ struct MenuLayoutTests {
         ], "the members the cycle is given:\n\(members)")
         // Every line of the extension is a member, a body held below, or a
         // closing brace: nothing between two members.
-        #expect(Self.codeLines(surroundings).count == 44 * 3 + 2,
-                "44 members of one line each, the transcription's on three:\n\(surroundings)")
+        #expect(Self.codeLines(surroundings).count == 46 * 3 + 2,
+                "46 members of one line each, the transcription's on three:\n\(surroundings)")
     }
 
     /// Quitting with the model loaded ended in SIGABRT on 2026-12-22: the
@@ -648,6 +664,8 @@ struct MenuLayoutTests {
             ("func presentAccessibilityAlert() {", ["showAccessibilityRequiredAlert()"]),
             ("var modelLoadState: ModelState {", ["modelState"]),
             ("func presentModelAlert() {", ["showModelMissingAlert()"]),
+            ("func appsUsingTheMicrophone() async -> [String] {", ["await MicrophoneUsers.others()"]),
+            ("func presentMicrophoneStuckAlert(apps: [String]) {", ["showMicrophoneStuckAlert(apps: apps)"]),
             ("func startRecording() throws {", ["try recorder.start()"]),
             ("var mediaPauseEnabled: Bool {", ["Self.pausesMedia"]),
             ("func playStartTone() {", ["Feedback.started()"]),

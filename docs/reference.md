@@ -167,6 +167,15 @@ a missing permission. A missing permission comes first: its alert has a way
 out that works with the app open. While the model is still loading, and
 without Metal, the key records as before.
 
+Pressing the key when the microphone does not answer within 3 s does not
+record either (`MicrophoneStart.swift`). The orb and the menu bar icon show the
+failure, and an alert names the apps that have the microphone open
+(`MicrophoneUsers.swift`). It happens when the Mac wakes from sleep with the
+microphone open in another app, and it clears when every app lets go of it:
+quitting and reopening NeverType does not help. macOS takes 10 s to give up on
+a microphone like that, and until then each press is refused at once with the
+same alert.
+
 The pill stays on screen the whole time, idle included, and serves as a
 heartbeat, since a windowless app that dies leaves the screen looking exactly as
 before. It is born in the bottom right corner and it is draggable. Drop it near

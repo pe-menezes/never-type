@@ -500,6 +500,25 @@ wait while nobody speaks. With the service up the lookup costs 3 to 14 ms in a
 new process and 0.001 ms the second time. The session log says
 `audio components: ready in N ms`.
 
+### A stuck microphone holds `engine.start()` for 10 s
+
+On 2026-12-26 the Mac woke up with the microphone open in another app since
+before the sleep. From then on the built-in microphone gave no audio to
+anybody: macOS logs `could not establish a timeline after waiting 10000000
+microseconds` and returns `kAudioHardwareNotRunningError` (1937010544, `'stop'`)
+after those 10 s. `engine.start()` ran on the main thread, so seven presses
+froze the app for 71 s out of 97, and the presses made during one wait arrived
+together and started the next. The first instant nobody held the microphone, it
+opened in 34 ms.
+
+`MicrophoneStart` runs the start on a queue of its own and waits 3 s, six times
+the slowest of 96 healthy starts (median 40 ms, maximum 511 ms). A start still
+running then is abandoned: it closes its own engine when it returns, and until
+then every press is refused before touching CoreAudio.
+
+**Rule:** a synchronous call that waits on hardware gets a deadline, and the
+thread that gives up never touches what the other one is still using.
+
 ---
 
 ## macOS: things that vanish without an error

@@ -35,6 +35,7 @@ public enum AudioError: Error, CustomStringConvertible {
     case converterUnavailable(from: String)
     case bufferAllocationFailed
     case conversionFailed(String)
+    case microphoneNotAnswering
 
     public var description: String {
         switch self {
@@ -44,6 +45,8 @@ public enum AudioError: Error, CustomStringConvertible {
             return "failed to allocate audio buffer"
         case .conversionFailed(let e):
             return "audio conversion failed: \(e)"
+        case .microphoneNotAnswering:
+            return "the microphone is not answering. Stop any other app that is using it, then try again"
         }
     }
 }
@@ -459,6 +462,9 @@ public final class AudioRecorder {
     private let io = DispatchQueue(label: "com.nevertype.audio-io")
     let sink: RecordingSink
 
+    /// Bounds the wait for the microphone, and owns a start that ran past it.
+    private let microphone: MicrophoneStart
+
     public private(set) var isRecording = false
 
     /// Samples of the last completed dictation, in 16 kHz mono. Empty if cancelled.
@@ -480,14 +486,25 @@ public final class AudioRecorder {
 
     /// `makeRoom` is `KeptAudio.makeRoom` in the app: run on the I/O queue
     /// before each dictation opens `destination`.
-    public init(destination: URL,
-                makeRoom: @escaping @Sendable () -> (free: Bool, note: String?) = { (true, nil) }) {
+    public convenience init(destination: URL,
+                            makeRoom: @escaping @Sendable () -> (free: Bool, note: String?) = { (true, nil) }) {
+        self.init(destination: destination, makeRoom: makeRoom, microphone: MicrophoneStart())
+    }
+
+    /// `microphone` is a parameter so a test can set a short deadline.
+    init(destination: URL,
+         makeRoom: @escaping @Sendable () -> (free: Bool, note: String?) = { (true, nil) },
+         microphone: MicrophoneStart) {
         self.destination = destination
         self.sink = RecordingSink(destination: destination, makeRoom: makeRoom)
+        self.microphone = microphone
     }
 
     public func start() throws {
         guard !isRecording else { return }
+        // Before anything of CoreAudio: a start that ran past the deadline is
+        // still inside it, and reading a device could wait on the same thing.
+        guard !microphone.isPending else { throw AudioError.microphoneNotAnswering }
 
         let engine = AVAudioEngine()
         self.engine = engine
@@ -495,9 +512,18 @@ public final class AudioRecorder {
         // through the guard without releasing anything — the engine would stay
         // alive at rest, with the microphone indicator lit, which is exactly what
         // per-dictation creation exists to avoid. The file goes with it, in
-        // `open(inputFormat:startMicrophone:)`.
+        // `open(inputFormat:startMicrophone:closeMicrophone:)`.
+        //
+        // Past the deadline the engine is not this thread's to reset: it is
+        // inside `start()` in another, and the reset would wait for it. The
+        // abandoned start closes it.
         var started = false
-        defer { if !started { self.engine?.reset(); self.engine = nil } }
+        defer {
+            if !started {
+                if !microphone.isPending { self.engine?.reset() }
+                self.engine = nil
+            }
+        }
 
         // Opening the AirPods Pro mic switched the headset from A2DP to HFP on
         // each dictation. The measured WAV began with 1.4 s of exact zeros, and
@@ -520,41 +546,54 @@ public final class AudioRecorder {
         } log: { line in
             reportDiagnostic(line)
         }
-        try open(inputFormat: hardwareFormat) {
-            input.installTap(onBus: 0, bufferSize: 4096, format: hardwareFormat) { [weak self] buffer, _ in
-                // On the audio thread, only copy and leave. Converting and writing
-                // happen on the I/O queue.
-                guard let self else { return }
-                // The level comes from here, before the copy: it is 4096
-                // multiplications, and waiting for the I/O queue would lag the
-                // indicator behind the voice. `Task { @MainActor in }` and not
-                // `assumeIsolated` — the audio thread is definitely not main.
-                if let onLevel = self.onLevel, let channel = buffer.floatChannelData?[0] {
-                    // Four readings per buffer, not one.
-                    //
-                    // The tap's buffer has 4096 frames — at ~48 kHz, 85 ms. One level
-                    // per buffer gave 12 frames per second, and the meter looked
-                    // frozen even during speech. Slicing here quadruples the rate
-                    // without touching the buffer size, that is, without touching the
-                    // path that records the audio.
-                    let total = Int(buffer.frameLength)
-                    let slices = 4
-                    let size = total / slices
-                    guard size > 0 else { return }
-                    var levels: [Float] = []
-                    for i in 0..<slices {
-                        levels.append(AudioLevel.normalized(
-                            rms: AudioLevel.rms(channel + i * size, count: size)))
-                    }
-                    Task { @MainActor in for level in levels { onLevel(level) } }
+        input.installTap(onBus: 0, bufferSize: 4096, format: hardwareFormat) { [weak self] buffer, _ in
+            // On the audio thread, only copy and leave. Converting and writing
+            // happen on the I/O queue.
+            guard let self else { return }
+            // The level comes from here, before the copy: it is 4096
+            // multiplications, and waiting for the I/O queue would lag the
+            // indicator behind the voice. `Task { @MainActor in }` and not
+            // `assumeIsolated`: the audio thread is definitely not main.
+            if let onLevel = self.onLevel, let channel = buffer.floatChannelData?[0] {
+                // Four readings per buffer, not one.
+                //
+                // The tap's buffer has 4096 frames, 85 ms at ~48 kHz. One level
+                // per buffer gave 12 frames per second, and the meter looked
+                // frozen even during speech. Slicing here quadruples the rate
+                // without touching the buffer size, that is, without touching the
+                // path that records the audio.
+                let total = Int(buffer.frameLength)
+                let slices = 4
+                let size = total / slices
+                guard size > 0 else { return }
+                var levels: [Float] = []
+                for i in 0..<slices {
+                    levels.append(AudioLevel.normalized(
+                        rms: AudioLevel.rms(channel + i * size, count: size)))
                 }
-                guard let copy = buffer.deepCopy() else { return }
-                self.io.async { self.append(copy) }
+                Task { @MainActor in for level in levels { onLevel(level) } }
             }
-
-            engine.prepare()
-            try engine.start()
+            guard let copy = buffer.deepCopy() else { return }
+            self.io.async { self.append(copy) }
         }
+        engine.prepare()
+
+        // In a lock, like the buffer in `Resampler.convert`: the engine is not
+        // `Sendable`, and the hop to the thread that starts it stays checked by
+        // the compiler. This thread waits while that one uses it, and lets go
+        // of it for good at the deadline.
+        let handedOver = OSAllocatedUnfairLock<AVAudioEngine?>(uncheckedState: engine)
+        try open(inputFormat: hardwareFormat, startMicrophone: {
+            try handedOver.withLockUnchecked { $0 }?.start()
+        }, closeMicrophone: {
+            handedOver.withLockUnchecked { engine in
+                engine?.inputNode.removeTap(onBus: 0)
+                engine?.stop()
+                engine?.reset()
+                // Releasing the instance is what frees the microphone.
+                engine = nil
+            }
+        })
         started = true
     }
 
@@ -563,12 +602,16 @@ public final class AudioRecorder {
     /// `engine.start()` threw, and the next "Clear History" found a recording
     /// in progress that was not. A file that does not open is a warning, not a
     /// refusal: the dictation records to memory (`RecordingSink`). Separate
-    /// from `start()` so a test can hand in a microphone that refuses.
-    func open(inputFormat: AVAudioFormat, startMicrophone: () throws -> Void) throws {
+    /// from `start()` so a test can hand in a microphone that refuses, or one
+    /// that does not answer (`MicrophoneStart`): then `closeMicrophone` closes
+    /// whatever it opened after everybody stopped waiting.
+    func open(inputFormat: AVAudioFormat,
+              startMicrophone: @escaping @Sendable () throws -> Void,
+              closeMicrophone: @escaping @Sendable () -> Void = {}) throws {
         let notices = try io.sync { try self.sink.begin(inputFormat: inputFormat) }
         deliver(notices)
         do {
-            try startMicrophone()
+            try microphone.run(startMicrophone, close: closeMicrophone)
         } catch {
             io.sync { self.sink.discard(); _ = self.sink.finish() }
             throw error
